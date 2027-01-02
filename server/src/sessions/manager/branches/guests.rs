@@ -55,6 +55,20 @@ impl SessionManager {
         self.guests(root).iter().map(|guest| guest.snapshot()).find(is_busy).map(|info| info.name)
     }
 
+    /// Why no session may be opened in `cwd` now: the worktree it is in is being rebased, landed or put away, which may
+    /// take a while (an archive script). To be asked again right where the session is added to the list.
+    pub(in crate::sessions::manager) fn closed_folder(&self, cwd: &str) -> Option<String> {
+        let changing = |session: &Rc<Session>| {
+            let inner = session.get();
+            inner.preparing && inner.info.worktree.as_ref().is_some_and(|worktree| Path::new(cwd).starts_with(&worktree.root))
+        };
+        if let Some(holder) = self.all().into_iter().find(changing) {
+            return Some((st().worktree.folder_leaving)(&holder.snapshot().name));
+        }
+        // it went while the session was being made
+        (!Path::new(cwd).is_dir()).then(|| st().sessions.outside_roots.to_owned())
+    }
+
     /// For a pipeline's agent: the session of the same run in whose worktree its folder is.
     pub(in crate::sessions::manager) fn lead_of(&self, team: Option<&TeamTag>, cwd: &str) -> Option<SessionInfo> {
         let run = &team?.run_id;
@@ -84,6 +98,11 @@ impl SessionManager {
             // switched off meanwhile, or another look sent it home
             if !self.holds(guest) || guest.snapshot().cwd == home {
                 continue;
+            }
+            // nobody is asked here: as restricted as a new session there would be until the user accepts what it runs
+            if info.untrusted != Some(true) && !self.folder_trusted(home) {
+                guest.restrict();
+                guest.announce(OfficeEvent::Note { text: st().worktree.restricted_home.to_owned() });
             }
             match guest.relocate(home, None) {
                 Ok(()) => {

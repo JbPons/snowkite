@@ -55,6 +55,32 @@ pub type Stops = Vec<watch::Receiver<bool>>;
 pub trait ShellRunner {
     /// Starts the command at once. It goes on to its end, its time limit or a stop even if nobody waits for the result.
     fn run(&self, command: &str, cwd: &Path, stops: Stops, options: Option<ShellOptions>) -> LocalBoxFuture<'static, ShellResult>;
+
+    /// This exit code is the shell saying it has no such program as `command` names, where its code alone does not tell.
+    fn not_found(&self, _command: &str, _cwd: &Path, _code: i32) -> bool {
+        false
+    }
+}
+
+/// What cmd runs itself: there is no file to look for.
+const CMD_WORDS: &[&str] = &[
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo", "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "md", "mkdir",
+    "mklink", "move", "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set", "setlocal", "shift", "start", "time", "title", "type", "ver",
+    "verify", "vol",
+];
+
+/// The first word of `command` is neither cmd's own nor a file of `cwd` or `path`. Only a plain name is judged: a path, a
+/// quote or a variable is left to cmd.
+fn unknown_program(command: &str, cwd: &Path, path: &str, extensions: &str) -> bool {
+    let word = command.trim_start().split(|c: char| c.is_whitespace() || "&|<>()".contains(c)).next().unwrap_or_default();
+    let plain = !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || "._-".contains(c));
+    if !plain || CMD_WORDS.iter().any(|own| word.split('.').next().is_some_and(|start| start.eq_ignore_ascii_case(own))) {
+        return false;
+    }
+    let folders = path.split(';').map(|folder| folder.trim_matches('"')).filter(|folder| !folder.is_empty());
+    !std::iter::once(cwd)
+        .chain(folders.map(Path::new))
+        .any(|folder| std::iter::once("").chain(extensions.split(';')).any(|extension| folder.join(format!("{word}{extension}")).is_file()))
 }
 
 /// The end of a stream as it comes, never more than `MAX_CHARS` UTF-16 units.
@@ -150,6 +176,13 @@ impl ShellRunner for Shell {
             }
         };
         async move { task.await.expect("a command's task ends with its result") }.boxed_local()
+    }
+
+    // cmd exits 1 for a program it does not find, as a failed check does (9009 is only its %ERRORLEVEL%)
+    fn not_found(&self, command: &str, cwd: &Path, code: i32) -> bool {
+        let of = |name: &str| self.environment.get(name).map_or("", String::as_str);
+        let extensions = Some(of("PATHEXT")).filter(|value| !value.is_empty()).unwrap_or(".COM;.EXE;.BAT;.CMD");
+        cfg!(windows) && code == 1 && unknown_program(command, cwd, of("PATH"), extensions)
     }
 }
 
@@ -289,6 +322,21 @@ mod tests {
     use tokio::task::LocalSet;
 
     use super::*;
+
+    #[test]
+    fn only_a_plain_name_found_nowhere_is_a_program_cmd_does_not_have() {
+        let (cwd, bin) = (tempfile::TempDir::new().expect("a folder"), tempfile::TempDir::new().expect("a folder"));
+        std::fs::write(cwd.path().join("here.cmd"), "").expect("written");
+        std::fs::write(bin.path().join("tool.cmd"), "").expect("written");
+        let path = format!("{};\"{}\"", cwd.path().join("no").display(), bin.path().display());
+        let unknown = |command: &str| unknown_program(command, cwd.path(), &path, ".exe;.cmd");
+        for command in ["missing", "  missing --all", "missing&echo done", "missing.exe test"] {
+            assert!(unknown(command), "{command}");
+        }
+        for command in ["tool test", "tool.cmd", "here", "exit 1", "EXIT 1", "echo.", "if exist x exit 1", "\"C:\\a b\\run\" x", "bin\\run", "%RUNNER% test", "(missing)", ""] {
+            assert!(!unknown(command), "{command}");
+        }
+    }
     #[cfg(unix)]
     use crate::scripts::testing::alive_after_a_while;
     use crate::scripts::testing::{node, node_path};

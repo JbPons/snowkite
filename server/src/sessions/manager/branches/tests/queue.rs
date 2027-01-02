@@ -390,22 +390,34 @@ async fn without_a_check_command_it_is_refused() {
 }
 
 #[tokio::test]
-#[cfg_attr(windows, ignore = "its check is an sh script")]
-async fn a_command_that_cannot_start_or_passes_its_limit_is_told_to_the_user_not_the_agent() {
+async fn a_command_that_cannot_start_is_told_to_the_user_not_the_agent() {
     local(async {
         let mut project = project().await;
         let missing = project.done("Ada", 0, &[("one.ts", "1\n")]).await;
         project.check_is("no-such-command-here", None);
         project.queue(&missing).await;
         let card = project.server.failed(&missing).await;
-        assert_eq!((card["problem"]["kind"].clone(), card["problem"]["code"].clone()), (json!("noStart"), json!(127)));
-        let slow = project.done("Bob", 1, &[("two.ts", "2\n")]).await;
+        let code = if cfg!(windows) { 9009 } else { 127 };
+        assert_eq!((card["problem"]["kind"].clone(), card["problem"]["code"].clone()), (json!("noStart"), json!(code)));
+        assert_eq!(project.sent(0).len(), 1);
+        assert_eq!(project.main(), ["init"]);
+        project.server.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
+async fn a_check_past_its_limit_is_told_to_the_user_not_the_agent() {
+    local(async {
+        let mut project = project().await;
+        let slow = project.done("Ada", 0, &[("two.ts", "2\n")]).await;
         project.check_is("echo started; sleep 30", Some(0.005));
         project.queue(&slow).await;
         let card = project.server.failed(&slow).await;
         assert_eq!((card["problem"]["kind"].clone(), card["queued"].clone()), (json!("timedOut"), json!(true)));
         assert!(card["problem"]["output"].as_str().expect("its output").contains("started"));
-        assert_eq!((project.sent(0).len(), project.sent(1).len()), (1, 1));
+        assert_eq!(project.sent(0).len(), 1);
         assert_eq!(project.main(), ["init"]);
         project.server.stop().await;
     })

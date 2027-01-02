@@ -168,7 +168,13 @@ impl SessionManager {
             Some(0) => Checked::Green,
             // the shell found no such command, or could not run it (9009: Windows' "not found")
             Some(code @ (126 | 127 | 9009)) => Checked::NoStart { code: Num(f64::from(code)), output },
-            code => Checked::Red { command, code: Num(f64::from(code.unwrap_or(-1))), output },
+            code => {
+                let code = code.unwrap_or(-1);
+                if self.deps.run_shell().is_some_and(|shell| shell.not_found(&command, root, code)) {
+                    return Checked::NoStart { code: Num(9009.0), output };
+                }
+                Checked::Red { command, code: Num(f64::from(code)), output }
+            }
         }
     }
 

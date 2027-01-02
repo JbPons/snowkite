@@ -20,7 +20,7 @@ Les variables numériques (`PORT`, `OFFICE_HOOKS_PORT`, `OFFICE_MODS_PORT`, `OFF
 
 ## Garder l'ordinateur éveillé
 
-**Réglages > Général > Garder l'ordinateur éveillé** empêche la veille tant qu'une session travaille. Sur un Mac, **Même capot fermé** le fait aussi quand tu fermes l'écran, sauf sur batterie sous 20 %. macOS réserve ce droit à l'administrateur : il te demande ton mot de passe une fois, et Snowkite écrit `/etc/sudoers.d/snowkite-lid`, qui n'autorise que les commandes `pmset` de ce réglage et son propre retrait. Éteindre le réglage supprime ce fichier. La veille revient dès que plus rien ne travaille, ou si Snowkite s'arrête. Un Mac qui travaille capot fermé chauffe : pas dans un sac.
+**Réglages > Général > Garder l'ordinateur éveillé** empêche la veille tant qu'une session travaille, ou qu'un script d'un automate ou d'un pipeline tourne. Sur un Mac, **Même capot fermé** le fait aussi quand tu fermes l'écran, sauf sur batterie sous 20 %. macOS réserve ce droit à l'administrateur : il te demande ton mot de passe une fois, et Snowkite écrit `/etc/sudoers.d/snowkite-lid`, qui n'autorise que les commandes `pmset` de ce réglage et son propre retrait. Éteindre le réglage supprime ce fichier. La veille revient dès que plus rien ne travaille, ou si Snowkite s'arrête. Un Mac qui travaille capot fermé chauffe : pas dans un sac.
 
 ## Les sessions en vie
 

@@ -20,7 +20,7 @@ The numeric variables (`PORT`, `OFFICE_HOOKS_PORT`, `OFFICE_MODS_PORT`, `OFFICE_
 
 ## Keep the computer awake
 
-**Settings > General > Keep the computer awake** prevents sleep while a session works. On a Mac, **Even with the lid closed** does it with the lid shut too, except on battery under 20%. macOS keeps this for administrators: it asks for your password once, and Snowkite writes `/etc/sudoers.d/snowkite-lid`, which allows only this setting's `pmset` commands and its own removal. Turning the setting off deletes that file. Sleep comes back as soon as nothing works, or if Snowkite stops. A Mac working with its lid closed gets warm: not in a bag.
+**Settings > General > Keep the computer awake** prevents sleep while a session works, or while a script of an automation or a pipeline runs. On a Mac, **Even with the lid closed** does it with the lid shut too, except on battery under 20%. macOS keeps this for administrators: it asks for your password once, and Snowkite writes `/etc/sudoers.d/snowkite-lid`, which allows only this setting's `pmset` commands and its own removal. Turning the setting off deletes that file. Sleep comes back as soon as nothing works, or if Snowkite stops. A Mac working with its lid closed gets warm: not in a bag.
 
 ## Live sessions
 

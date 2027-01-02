@@ -49,6 +49,9 @@
 .cp-listed[data-status='finished'] .cp-listed__time { color: var(--tone-reply); font-weight: var(--weight-medium); }
 
 .cp-listed__second { display: flex; align-items: center; gap: 0.625rem; min-width: 0; height: 1.125rem; }
+.cp-listed__merge { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-size: var(--text-xs); line-height: 1rem; }
+.cp-listed__merge[data-ready] { color: var(--tone-reply); }
+.cp-listed[data-merge] .cp-listed__name.cp-listed__name { color: var(--color-text); }
 .cp-listed__tags { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.3125rem; overflow: hidden; }
 .cp-listed__tags > .cp-tag { flex: 0 1 auto; min-width: 0; }
 :root .cp-app .cp-listed__tags > .cp-tag.cp-tag[data-more='true'] { flex: none; border: 1px solid var(--tint-2); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }

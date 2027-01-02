@@ -10,7 +10,7 @@ import { goesBack } from '../state/message-points.ts';
 import { useSessions } from '../state/sessions.ts';
 import { openTerminal } from '../state/terminals.ts';
 import { asksBeforeSwitchingOff } from '../state/worktrees.ts';
-import { CheckIcon, CodeIcon, DuplicateIcon, FolderIcon, FolderOpenIcon, InboxIcon, LayersIcon, PencilIcon, PhoneIcon, PinIcon, PlusIcon, PowerIcon, RestIcon, TerminalIcon, UnpinIcon, UnreadIcon, WakeIcon } from './Icons.tsx';
+import { CheckIcon, CodeIcon, DuplicateIcon, FolderIcon, FolderOpenIcon, InboxIcon, LayersIcon, MergeIcon, PencilIcon, PhoneIcon, PinIcon, PlusIcon, PowerIcon, RestIcon, TerminalIcon, UnpinIcon, UnreadIcon, WakeIcon } from './Icons.tsx';
 import { Modal } from './Modal.tsx';
 import { Submenu } from './Submenu.tsx';
 import { SwitchOffDialog } from './SwitchOffDialog.tsx';
@@ -37,8 +37,8 @@ export function fileSession(sections: ListSections, session: SessionInfo, sectio
 }
 
 /** `find`, `keys`, `view`: what only the session's own window offers. */
-export function SessionMenuItems({ session, close, onRename, onLeave, inList = false, find, keys, view }: {
-  session: SessionInfo; close: () => void; onRename?: () => void; onLeave?: (leaving: Leaving) => void; inList?: boolean; find?: ReactNode; keys?: ReactNode; view?: ReactNode;
+export function SessionMenuItems({ session, close, onRename, onLeave, onSelectMerge, inList = false, find, keys, view }: {
+  session: SessionInfo; close: () => void; onRename?: () => void; onLeave?: (leaving: Leaving) => void; onSelectMerge?: () => void; inList?: boolean; find?: ReactNode; keys?: ReactNode; view?: ReactNode;
 }) {
   const send = useSessions((s) => s.send);
   const editors = useSessions((s) => s.editors);
@@ -72,6 +72,7 @@ export function SessionMenuItems({ session, close, onRename, onLeave, inList = f
   const line = <hr className="cp-list__menu-line" />;
   return (
     <>
+      {onSelectMerge && <button type="button" role="menuitem" onClick={pick(onSelectMerge)}><MergeIcon />{t.branches.card.queue.tick.menu}</button>}
       {asleep && <button type="button" role="menuitem" title={words.wakeTitle} onClick={pick(() => send({ t: 'wake', sessionId: session.id }))}><WakeIcon />{words.wake}</button>}
       {marksUnread && readable && <button type="button" role="menuitem" onClick={pick(() => send({ t: 'unread', sessionId: session.id }))}><UnreadIcon />{words.markUnread}</button>}
       {!asleep && files && !session.trigger && (

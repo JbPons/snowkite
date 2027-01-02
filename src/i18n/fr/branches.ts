@@ -68,6 +68,25 @@ export const branches = {
       /** where the command is: in this page's settings, or in those of the session's computer */
       here: 'Réglages > Worktrees > Par projet',
       there: 'Réglages > Worktrees > Par projet, sur l’ordinateur de la session',
+      ahead: (count: number) => (count === 1 ? '1 session devant dans la file' : `${count} sessions devant dans la file`),
+      row: {
+        ready: 'Prête à fusionner',
+        next: 'Fusion : prochaine',
+        place: (place: number) => `Fusion : ${place}e de la file`,
+        working: 'Fusion : quand elle aura fini',
+        preparing: 'Fusion : préparation',
+        rebasing: 'Fusion : rebase en cours',
+        checking: 'Fusion : tests en cours',
+        landing: 'Fusion en cours',
+        fixing: 'Fusion : en correction',
+      },
+      tick: {
+        menu: 'Sélectionner pour fusionner',
+        box: (name: string) => `Fusionner ${name}`,
+        merge: (count: number) => (count === 1 ? 'La fusionner' : `Fusionner les ${count}`),
+        none: 'Fusionner',
+        cancel: 'Annuler',
+      },
       ask: {
         title: 'Quelle commande vérifie ce projet ?',
         text: (project: string) => `${project} n’a pas encore de commande de vérification. Snowkite la lance une fois la branche rebasée, et ne fusionne que si elle passe.`,

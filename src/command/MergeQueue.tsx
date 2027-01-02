@@ -7,6 +7,7 @@ import { t } from '../i18n/index.ts';
 import { folderName } from '../lib/format.ts';
 import { useDevServers } from '../state/dev-servers.ts';
 import { useSessions } from '../state/sessions.ts';
+import { hasNews, mergeTurns } from '../state/worktrees.ts';
 import { StartingIcon } from './Icons.tsx';
 import { Modal } from './Modal.tsx';
 import { useCan, useCanSet } from './useCan.ts';
@@ -14,32 +15,92 @@ import { useCan, useCanSet } from './useCan.ts';
 /** How long the command just saved has to come back with the session's branch before the dialog says it did not. */
 const SEEN_MS = 8000;
 
-/** The session whose project is asked for its check command. */
-const useAsked = create<{ asked: string | null }>(() => ({ asked: null }));
+/**
+ * The sessions whose project is asked for its check command, and the projects asked about after this one. `list`:
+ * they were ticked in the list, which then shows the dialog, not the session's own window.
+ */
+const useAsked = create<{ group: readonly string[]; next: readonly (readonly string[])[]; list: boolean }>(() => ({ group: [], next: [], list: false }));
 
-const close = () => useAsked.setState({ asked: null });
+const close = () => useAsked.setState(({ next }) => ({ group: next[0] ?? [], next: next.slice(1) }));
+
+/** The sessions ticked to be merged together, null while none are being picked; `sent`: "Merge" was pressed, `busy`: they are being queued. */
+export const useTicks = create<{ ticked: readonly string[] | null; sent: boolean; busy: boolean }>(() => ({ ticked: null, sent: false, busy: false }));
+
+export const stopTicking = () => useTicks.setState({ ticked: null, sent: false, busy: false });
+
+/** How long a session has to show its place in the queue before the next one is sent all the same. */
+const ANSWER_MS = 8000;
+
+const lastRefusal = () => useSessions.getState().toasts.findLast((toast) => toast.kind === 'error')?.id ?? 0;
+
+/** Resolves once the server has said: the session has its place in the queue, or a refusal is told. */
+const answered = (id: string, refusedBefore: number) => new Promise<void>((resolve) => {
+  const said = () => {
+    const state = useSessions.getState();
+    const worktree = state.sessions[id]?.worktree;
+    return !worktree || !!worktree.merge || (!!worktree.status && !hasNews(worktree.status)) || lastRefusal() > refusedBefore || state.connection !== 'live';
+  };
+  let stop: (() => void) | undefined;
+  const done = () => { clearTimeout(late); stop?.(); resolve(); };
+  const late = setTimeout(done, ANSWER_MS);
+  if (said()) done();
+  else stop = useSessions.subscribe(() => { if (said()) done(); });
+});
+
+/**
+ * Queues the ticked sessions one after the other: the server takes each message on its own, so sent together they
+ * could take their places in another order. One unticked meanwhile, or Cancel, is not sent.
+ */
+async function queueInTurn(ids: readonly string[]) {
+  for (const id of ids) {
+    if (!useTicks.getState().ticked?.includes(id)) continue;
+    const refused = lastRefusal();
+    if (!useSessions.getState().send({ t: 'branch', sessionId: id, action: 'queue' })) return;
+    await answered(id, refused);
+  }
+}
+
+/** Merges the ticked sessions, in this order: at once where the project has its check, else once it is given. */
+export async function queueTicked(ids: readonly string[]) {
+  const { sessions } = useSessions.getState();
+  const { now, ask } = mergeTurns(ids.flatMap((id) => sessions[id] ?? []));
+  useTicks.setState({ sent: true, busy: true });
+  await queueInTurn(now);
+  useTicks.setState({ busy: false });
+  if (ask.length && useTicks.getState().ticked) useAsked.setState({ group: ask[0], next: ask.slice(1), list: true });
+}
 
 /** Takes a place in the queue, or first asks for the project's check when it has none; true when the place was asked. */
 export function queueBranch({ id, worktree }: SessionInfo): boolean {
   if (worktree?.canCheck) return useSessions.getState().send({ t: 'branch', sessionId: id, action: 'queue' });
-  useAsked.setState({ asked: id });
+  useAsked.setState({ group: [id], next: [], list: false });
   return false;
 }
 
 /** Commands that never end check nothing. */
 const ends = ({ name }: { name: string }) => !/^(dev|start|serve)(:|$)/.test(name);
 
-/** Asks for the check command of a session's project, where its settings can be written, then takes the place in the queue. */
-export function MergeQueueDialog({ sessionId }: { sessionId: string }) {
-  const asked = useAsked((s) => s.asked === sessionId);
-  const session = useSessions((s) => s.sessions[sessionId]);
+/**
+ * Asks for the check command of a session's project, where its settings can be written, then takes the place in the
+ * queue. Without `sessionId`, the list's: for the sessions ticked there.
+ */
+export function MergeQueueDialog({ sessionId }: { sessionId?: string }) {
+  const { group, list } = useAsked();
+  const ticked = useTicks((s) => s.ticked);
+  const sessions = useSessions((s) => s.sessions);
   const writes = useCanSet('projectScripts');
-  if (!asked || !session?.worktree) return null;
+  const first = list ? group.find((id) => ticked?.includes(id) && sessions[id]?.worktree) : group[0];
+  const mine = sessionId ? !list && first === sessionId : list;
+  // none of this project is ticked any more: the next one is asked about
+  const gone = mine && list && group.length > 0 && !first;
+  useEffect(() => { if (gone) close(); }, [gone]);
+  const session = first ? sessions[first] : undefined;
+  if (!mine || !session?.worktree) return null;
   const words = t.branches.card.queue.ask;
   return createPortal(
     <Modal title={words.title} look="question" onClose={close}>
       <p className="cp-muted">{words.text(folderName(session.worktree.home))}</p>
-      {writes && !session.machine ? <CheckForm session={session} root={session.worktree.mainRoot} /> : (
+      {writes && !session.machine ? <CheckForm key={session.id} session={session} root={session.worktree.mainRoot} group={list ? group : undefined} /> : (
         <>
           <p className="cp-muted">{words.elsewhere}</p>
           <div className="cp-form__actions"><button type="button" className="cp-button" data-autofocus onClick={close}>{words.close}</button></div>
@@ -50,7 +111,8 @@ export function MergeQueueDialog({ sessionId }: { sessionId: string }) {
   );
 }
 
-function CheckForm({ session, root }: { session: SessionInfo; root: string }) {
+/** `group`: the ticked sessions of this project, all queued once it has its check. */
+function CheckForm({ session, root, group }: { session: SessionInfo; root: string; group?: readonly string[] }) {
   const send = useSessions((s) => s.send);
   const live = useSessions((s) => s.connection === 'live');
   const runs = useCan('projectCommands', session);
@@ -62,10 +124,11 @@ function CheckForm({ session, root }: { session: SessionInfo; root: string }) {
   useEffect(() => { if (runs) send({ t: 'projectCommands', sessionId: session.id }); }, [runs, send, session.id]);
   useEffect(() => {
     if (step !== 'saving') return;
-    if (ready && send({ t: 'branch', sessionId: session.id, action: 'queue' })) { close(); return; }
+    if (ready && group && live) { close(); void queueInTurn(group); return; }
+    if (ready && !group && send({ t: 'branch', sessionId: session.id, action: 'queue' })) { close(); return; }
     const late = setTimeout(() => setStep('late'), live ? SEEN_MS : 0);
     return () => clearTimeout(late);
-  }, [step, ready, live, send, session.id]);
+  }, [step, ready, live, send, session.id, group]);
   const save = () => {
     const { preferences, setPreferences } = useSessions.getState();
     const all = preferences.projectScripts ?? {};

@@ -4926,6 +4926,25 @@ pub static FR: Dictionary = Dictionary {
                 output: "Fin de la sortie de la vérification",
                 here: "Réglages > Worktrees > Par projet",
                 there: "Réglages > Worktrees > Par projet, sur l’ordinateur de la session",
+                ahead: |count| if count == 1.0 { "1 session devant dans la file".to_owned() } else { format!("{count} sessions devant dans la file") },
+                row: BranchesCardQueueRow {
+                    ready: "Prête à fusionner",
+                    next: "Fusion : prochaine",
+                    place: |place| format!("Fusion : {place}e de la file"),
+                    working: "Fusion : quand elle aura fini",
+                    preparing: "Fusion : préparation",
+                    rebasing: "Fusion : rebase en cours",
+                    checking: "Fusion : tests en cours",
+                    landing: "Fusion en cours",
+                    fixing: "Fusion : en correction",
+                },
+                tick: BranchesCardQueueTick {
+                    menu: "Sélectionner pour fusionner",
+                    r#box: |name| format!("Fusionner {name}"),
+                    merge: |count| if count == 1.0 { "La fusionner".to_owned() } else { format!("Fusionner les {count}") },
+                    none: "Fusionner",
+                    cancel: "Annuler",
+                },
                 ask: BranchesCardQueueAsk {
                     title: "Quelle commande vérifie ce projet ?",
                     text: |project| {

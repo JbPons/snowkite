@@ -4,6 +4,8 @@ import { t } from '../i18n/index.ts';
 import { plainText } from '../lib/format.ts';
 import { permissionTitle, stateLabel } from './labels.ts';
 import { attentionKind, type SeenSequences } from './queue.ts';
+import type { Status } from './status.ts';
+import { mergeStep, type MergeStep } from './worktrees.ts';
 
 export type LineTone = 'asks' | 'error' | 'done' | 'quiet';
 export interface SessionLine { tone: LineTone; lead?: string; text: string; code?: true; more?: number }
@@ -28,3 +30,18 @@ export function sessionLine(session: SessionInfo, seen: SeenSequences): SessionL
 
 export const askerOf = (sessions: readonly SessionInfo[]): SessionInfo | undefined =>
   sessions.find((session) => session.permissions.length > 0 && !session.permissions[0].secrets);
+
+export interface MergeLine { step: MergeStep['step']; tile: Status | 'waiting'; text: string }
+
+/** What the line under a session's name says of its merge; none while it asks something or stopped on an error. */
+export function mergeLine(session: SessionInfo, sessions: readonly SessionInfo[], snoozed: string | undefined, seen: SeenSequences): MergeLine | null {
+  if (session.permissions.length || session.state === 'error' || attentionKind(session, seen) === 'error') return null;
+  const found = mergeStep(session, sessions, snoozed);
+  if (!found) return null;
+  const { step, place } = found;
+  const words = t.branches.card.queue.row;
+  if (step === 'ready') return { step, tile: 'finished', text: words.ready };
+  if (step === 'place') return { step, tile: 'waiting', text: words.place(place) };
+  const tile = step === 'next' || step === 'working' ? 'waiting' : 'working';
+  return { step, tile, text: words[step] };
+}

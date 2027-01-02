@@ -118,3 +118,42 @@ export function loss(lines: readonly BranchLine[], checked: ReadonlySet<string>)
     unknown: chosen.some((line) => line.row.unread),
   };
 }
+
+/** The sessions that can be ticked to be merged together: their card says ready, on a computer that answers. Never a pipeline's. */
+export const tickable = (sessions: readonly SessionInfo[], snoozes: Readonly<Record<string, string>>, away: (session: SessionInfo) => boolean) =>
+  new Set(sessions.filter((session) => !session.team && !away(session) && branchCard(session, snoozes[session.id])?.kind === 'ready').map((session) => session.id));
+
+/** The ticks of those still ready; the same list when none is lost. */
+export function keptTicks(ticked: readonly string[], ready: ReadonlySet<string>): readonly string[] {
+  const kept = ticked.filter((id) => ready.has(id));
+  return kept.length === ticked.length ? ticked : kept;
+}
+
+/** The ticked rows of the list, in its order: one hidden in a folded section does not count. */
+export const shownTicks = (rows: readonly string[], ticked: readonly string[]) => rows.filter((id) => ticked.includes(id));
+
+export interface MergeStep { step: 'ready' | 'next' | 'place' | 'working' | 'preparing' | 'rebasing' | 'checking' | 'landing' | 'fixing'; place: number }
+
+/** What a session's row says of its way to its base: ready, or where it stands in the queue; null for neither. */
+export function mergeStep(session: SessionInfo, sessions: readonly SessionInfo[], snoozed: string | undefined): MergeStep | null {
+  const stage = queueStage(session);
+  if (!stage) return branchCard(session, snoozed)?.kind === 'ready' ? { step: 'ready', place: 0 } : null;
+  if (stage !== 'waiting') return { step: stage, place: 0 };
+  const place = queueOf(sessions, session).find((each) => each.session.id === session.id)?.place ?? 1;
+  return { step: place <= 2 ? 'next' : 'place', place };
+}
+
+/**
+ * How several sessions are merged, in the order given: those whose project has a check command now, then the others,
+ * one group for each project to ask it of.
+ */
+export function mergeTurns(sessions: readonly SessionInfo[]): { now: string[]; ask: string[][] } {
+  const now: string[] = [];
+  const ask = new Map<string, string[]>();
+  for (const { id, machine, worktree } of sessions) {
+    if (worktree?.canCheck) { now.push(id); continue; }
+    const project = `${machine ?? ''}\u0000${worktree?.mainRoot ?? ''}`;
+    ask.set(project, [...(ask.get(project) ?? []), id]);
+  }
+  return { now, ask: [...ask.values()] };
+}

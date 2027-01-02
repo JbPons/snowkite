@@ -10886,6 +10886,9 @@ pub struct BranchesCardQueue {
     pub output: &'static str,
     pub here: &'static str,
     pub there: &'static str,
+    pub ahead: fn(f64) -> String,
+    pub row: BranchesCardQueueRow,
+    pub tick: BranchesCardQueueTick,
     pub ask: BranchesCardQueueAsk,
 }
 
@@ -10929,6 +10932,26 @@ impl BranchesCardQueueFixing {
             _ => None,
         }
     }
+}
+
+pub struct BranchesCardQueueRow {
+    pub ready: &'static str,
+    pub next: &'static str,
+    pub place: fn(f64) -> String,
+    pub working: &'static str,
+    pub preparing: &'static str,
+    pub rebasing: &'static str,
+    pub checking: &'static str,
+    pub landing: &'static str,
+    pub fixing: &'static str,
+}
+
+pub struct BranchesCardQueueTick {
+    pub menu: &'static str,
+    pub r#box: fn(&str) -> String,
+    pub merge: fn(f64) -> String,
+    pub none: &'static str,
+    pub cancel: &'static str,
 }
 
 pub struct BranchesCardQueueAsk {

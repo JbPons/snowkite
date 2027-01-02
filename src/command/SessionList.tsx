@@ -24,12 +24,12 @@ import { ContextMenu, useContextMenu } from './ContextMenu.tsx';
 import { fileSession, newSectionId, SessionMenuItems, useLeaving } from './SessionMenu.tsx';
 import { RunMenuItems, useSwitchOffRun } from './RunMenu.tsx';
 import { useBelow } from './useBelow.ts';
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, SortIcon, NewFolderIcon, PencilIcon, PinIcon, PlanIcon, PlusIcon, RestIcon, SessionsIcon, RemoveIcon } from './Icons.tsx';
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, MergeIcon, SortIcon, NewFolderIcon, PencilIcon, PinIcon, PlanIcon, PlusIcon, RestIcon, SessionsIcon, RemoveIcon } from './Icons.tsx';
 import { EmptyState } from './PrefsRow.tsx';
 import { FirstSteps } from './FirstSteps.tsx';
 import { askFirstSteps } from '../state/tour-open.ts';
 import { usePhone } from '../lib/phone.ts';
-import { useCanSet } from './useCan.ts';
+import { canNow, useCanSet } from './useCan.ts';
 import { useDismiss } from './useDismiss.ts';
 import { outsideEndedRuns, runProgress } from '../state/teams.ts';
 import { ResizeHandle } from './ResizeHandle.tsx';
@@ -43,7 +43,9 @@ import { ListRow } from './ListRow.tsx';
 import { MenuItems, type MenuItem } from './MenuItems.tsx';
 import { Submenu } from './Submenu.tsx';
 import { answersWhole, lineAbove } from '../state/row-answer.ts';
-import { askerOf, sessionLine } from '../state/session-line.ts';
+import { askerOf, mergeLine, sessionLine } from '../state/session-line.ts';
+import { keptTicks, shownTicks, tickable } from '../state/worktrees.ts';
+import { MergeQueueDialog, queueTicked, stopTicking, useTicks } from './MergeQueue.tsx';
 import { NameField } from './NameField.tsx';
 import { MachineMark, MachineOffline } from './MachineBadge.tsx';
 import { ListSkeleton } from './Skeleton.tsx';
@@ -151,6 +153,34 @@ export function SessionList() {
     () => restingSessions(Object.values(sessions).filter((session) => !(session.team && statuses.get(session.team.runId))), runs, seen, filed).reverse(),
     [sessions, runs, seen, filed, statuses],
   );
+  // merging several at once: what can be ticked, and what is, in the order of the rows shown
+  const snoozes = useSessions((s) => s.branchSnoozes);
+  // what a linked phone may do decides what shows
+  useSessions((s) => s.scope);
+  const mayMerge = (session: SessionInfo) => canNow('branch', session);
+  const rows = groups.flatMap((group) => (folded.includes(group.key) ? [] : group.sessions));
+  const ready = tickable(Object.values(sessions).filter(mayMerge), snoozes, (session) => !!away(session));
+  const { ticked, sent, busy } = useTicks();
+  const chosen = shownTicks(rows.map((session) => session.id), ticked ?? []);
+  useEffect(() => {
+    if (!ticked) return;
+    const kept = keptTicks(ticked, ready);
+    // nothing left to pick, or all that "Merge" was pressed for has gone to the queue
+    if (!ready.size || (sent && !kept.length)) stopTicking();
+    else if (kept !== ticked) useTicks.setState({ ticked: kept });
+  });
+  const picking = ticked !== null;
+  const live = useSessions((s) => s.connection === 'live');
+  useEffect(() => {
+    if (!picking) return;
+    const onKey = (event: KeyboardEvent) => {
+      // a dialog or a menu takes its own Escape
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open], [role="menu"]')) stopTicking();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [picking]);
+  const tick = (id: string, on: boolean) => useTicks.setState({ ticked: on ? [...(ticked ?? []), id] : (ticked ?? []).filter((other) => other !== id) });
   const newSection = () => {
     const id = newSectionId();
     const next = addSection(sections, id, words.newSection);
@@ -250,8 +280,15 @@ export function SessionList() {
     if (session.team) return <TeamEntry key={session.id} entry={entry} front={session} asking={asking} layout={layout} answersInRow={answersInRow} elapsed={elapsed} selectedId={selectedId} openIds={openIds} hides={hides} onOpen={open} pin={pin} />;
     if (renaming === session.id) return <li key={session.id} className="cp-list__entry"><NameField name={displayName(session)} label={t.session.detail.newName} onDone={saveName(session)} onCancel={() => setRenaming(null)} /></li>;
     return (
-      <li key={session.id} {...entry}>
+      <li key={session.id} {...entry} data-tick={(picking && ready.has(session.id)) || undefined}>
+        {picking && ready.has(session.id) && (
+          <input
+            type="checkbox" className="cp-list__tick" aria-label={t.branches.card.queue.tick.box(displayName(session))} checked={ticked.includes(session.id)}
+            onChange={(event) => tick(session.id, event.target.checked)} onDoubleClick={(event) => event.stopPropagation()}
+          />
+        )}
         <ListRow
+          merge={mayMerge(session) ? mergeLine(session, Object.values(sessions), snoozes[session.id], seen) : null}
           status={status} state={stateLabel(session, kind)} name={<SessionTitle session={session} className="cp-listed__name" />} age={hides.includes('time') ? '' : formatAge(elapsed)} after={<CacheDot session={session} />}
           marks={<>{pin}{!away(session) && <MachineMark session={session} />}</>} tags={hides.includes('tags') ? [] : session.tags ?? []} suggested={hides.includes('tags') ? undefined : session.suggestedTag}
           subagents={agentsShown ? [] : session.subagents} pullRequests={hides.includes('pulls') ? [] : session.pullRequests ?? []}
@@ -352,6 +389,15 @@ export function SessionList() {
           )}
         </section>
       )}
+      {picking && (
+        <div className="cp-list__merge">
+          <button type="button" className="cp-button" data-variant="primary" disabled={!chosen.length || busy || !live} aria-busy={busy || undefined} onClick={() => void queueTicked(chosen)}>
+            <MergeIcon />{chosen.length ? t.branches.card.queue.tick.merge(chosen.length) : t.branches.card.queue.tick.none}
+          </button>
+          <button type="button" className="cp-button" onClick={stopTicking}>{t.branches.card.queue.tick.cancel}</button>
+        </div>
+      )}
+      <MergeQueueDialog />
       <FirstSteps />
       {menu && (menuSession || menuGroup || target?.kind === 'list') && (
         <ContextMenu key={menu.id} menu={menu} label={menuSession ? displayName(menuSession) : menuGroup?.label ?? words.title} onClose={closeMenu}>
@@ -359,6 +405,7 @@ export function SessionList() {
             <SessionMenuItems
               inList session={menuSession} close={closeMenu} onRename={menuSession.team ? undefined : () => setRenaming(menuSession.id)}
               onLeave={menuSession.team ? undefined : (leaving) => leave(menuSession, leaving)}
+              onSelectMerge={ready.size > 1 && ready.has(menuSession.id) && !ticked?.includes(menuSession.id) ? () => tick(menuSession.id, true) : undefined}
             />
           )}
           {menuRun && <RunMenuItems run={menuRun} close={closeMenu} onRename={() => setRenaming(menuRun.id)} onOff={putRunAway} onSwitchOff={switchOff} />}

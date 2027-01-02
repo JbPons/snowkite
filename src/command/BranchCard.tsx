@@ -159,6 +159,7 @@ export function BranchCardView({ sessionId }: { sessionId: string }) {
   const refused = useSessions((s) => s.toasts.findLast((toast) => toast.kind === 'error')?.id);
   const worktree = session?.worktree;
   const card = session ? branchCard(session, snoozed) : null;
+  const ahead = useSessions((s) => (card?.kind === 'ready' && session ? queueOf(Object.values(s.sessions), session).length : 0));
   const stamp = worktree ? `${worktree.status?.head}:${worktree.merge?.step}:${session && queueStage(session)}:${session?.state}:${refused}` : '';
   useEffect(() => { setPending(null); }, [stamp]);
   useEffect(() => { if (connection !== 'live') setPending(null); }, [connection]);
@@ -225,6 +226,7 @@ export function BranchCardView({ sessionId }: { sessionId: string }) {
           <BranchName name={worktree.branch} />
           {status.ahead > 0 && <Count text={words.commits(status.ahead)} />}
           <Count text={words.files(status.files)} />
+          {ahead > 0 && <Count text={words.queue.ahead(ahead)} />}
           <span>{status.dirty ? words.dirty(status.dirty) : words.clean}</span>
         </p>
         {!discard && desktop}

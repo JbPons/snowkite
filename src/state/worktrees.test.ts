@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { BranchRow, BranchStatus, FolderRepo, QueueStage, SessionInfo, SessionState, WorktreeInfo } from '../../shared/protocol.ts';
-import { asksBeforeSwitchingOff, branchCard, branchLines, branchPreview, branchSignature, canQueue, checkedByDefault, keyOf, loss, occupants, queueOf, queueStage, shownFolder, startsIsolated } from './worktrees.ts';
+import { asksBeforeSwitchingOff, branchCard, branchLines, branchPreview, branchSignature, canQueue, checkedByDefault, keyOf, loss, occupants, queueOf, queueStage, shownFolder, startsIsolated, keptTicks, mergeStep, mergeTurns, shownTicks, tickable } from './worktrees.ts';
 
 const session = (id: string, state: SessionState, extra: Partial<SessionInfo> = {}): SessionInfo => ({
   id, name: id, cwd: '/work/garden', model: '', activeModel: '', permissionMode: 'auto', state, stateSince: 1000, createdAt: 0, turns: 1, permissions: [],
@@ -155,5 +155,51 @@ describe('the branches of one computer', () => {
     assert.equal(branchLines(rows, [there, here])[0].name, 'Here');
     assert.equal(branchLines(rows, [here, there], 'abcd1234')[0].name, 'There');
     assert.equal(branchLines(rows, [there])[0].session, null);
+  });
+});
+
+describe('ticking sessions to merge them together', () => {
+  const ready = (id: string, extra: Partial<SessionInfo> = {}) => session(id, 'wait', { worktree: worktree({ status: status({ ahead: 1 }) }), ...extra });
+  const queued = (id: string, stage: QueueStage, at: number) => session(id, 'wait', { worktree: worktree({ status: status({ ahead: 1 }), merge: { step: 'queued', stage, at } }) });
+
+  it('ticks what is ready: not one at work, put off, of a pipeline or on a computer that is away', () => {
+    const list = [
+      ready('a'), ready('busy', { state: 'work' }), ready('later'), ready('crew', { team: {} as SessionInfo['team'] }),
+      ready('far', { machine: 'gone' }), ready('b'), session('plain', 'wait'),
+    ];
+    assert.deepEqual([...tickable(list, { later: branchSignature(status({ ahead: 1 })) }, (each) => each.machine === 'gone')], ['a', 'b']);
+  });
+
+  it('drops the tick of one that is no longer ready, and keeps the same list otherwise', () => {
+    const ticked = ['a', 'b'];
+    assert.equal(keptTicks(ticked, new Set(['a', 'b', 'c'])), ticked);
+    assert.deepEqual(keptTicks(ticked, new Set(['b'])), ['b']);
+  });
+
+  it('counts the ticks in the order of the list, without those of folded rows', () => {
+    assert.deepEqual(shownTicks(['c', 'b', 'a'], ['b', 'c', 'folded']), ['c', 'b']);
+  });
+
+  it('says where a session stands on the way to its base', () => {
+    const first = queued('first', 'checking', 1), second = queued('second', 'waiting', 2), third = queued('third', 'waiting', 3);
+    const all = [first, second, third, ready('free')];
+    assert.deepEqual(all.map((each) => mergeStep(each, all, undefined)?.step), ['checking', 'next', 'place', 'ready']);
+    assert.equal(mergeStep(third, all, undefined)?.place, 3);
+    assert.equal(mergeStep(session('plain', 'wait'), all, undefined), null);
+    assert.equal(mergeStep(queued('alone', 'waiting', 1), [queued('alone', 'waiting', 1)], undefined)?.step, 'next');
+  });
+
+  it('counts the sessions ahead of one that would join the queue of its base', () => {
+    const all = [queued('first', 'checking', 1), queued('second', 'waiting', 2), ready('me'), { ...queued('other', 'waiting', 1), machine: 'far' }];
+    assert.equal(queueOf(all, all[2]).length, 2);
+  });
+});
+
+describe('the turns of a merge of several', () => {
+  it('asks once for each project with no check command, after queueing those that have one', () => {
+    const at = (id: string, mainRoot: string, canCheck?: boolean, machine?: string) => session(id, 'wait', { machine, worktree: worktree({ mainRoot, canCheck }) });
+    const { now, ask } = mergeTurns([at('a', '/work/one'), at('b', '/work/two', true), at('c', '/work/one'), at('d', '/work/one', undefined, 'far'), at('e', '/work/three')]);
+    assert.deepEqual(now, ['b']);
+    assert.deepEqual(ask, [['a', 'c'], ['d'], ['e']]);
   });
 });

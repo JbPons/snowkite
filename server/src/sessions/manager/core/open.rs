@@ -121,6 +121,9 @@ impl SessionManager {
             return Err(Refused::Said(refused));
         }
         let cwd = self.allowed(&options.cwd).ok_or_else(|| Refused::Said(st().sessions.outside_roots.to_owned()))?;
+        if let Some(why) = self.closed_folder(&cwd) {
+            return Err(Refused::Said(why));
+        }
         let restricted = match self.lead_of(started.team.as_ref(), &cwd) {
             // an agent of a run in its lead's worktree: as the lead is, and the folder is never added to the trusted ones
             Some(lead) => !self.trusted_as(&lead, &cwd) || options.trust == Some(Trust::Restricted),
@@ -254,6 +257,10 @@ impl SessionManager {
         });
         info.account = Some(account).filter(|account| !account.is_empty() && self.deps.accounts().is_some_and(|accounts| accounts.has(account)));
         let log = self.open_log(&id).await;
+        // asked again with no wait left before it is listed: a leaving counts its guests from the list
+        if let Some(why) = self.closed_folder(&cwd) {
+            return Err(Refused::Said(why));
+        }
         let session = self.insert(info, log);
         if let Some(run) = run.or_else(|| started.caps.map(|_| id.clone())) {
             self.count_in_run(&session, &run, started.caps);
@@ -482,6 +489,9 @@ impl SessionManager {
             info.provider_fork = info.provider.clone().filter(|cli| seen.get(cli).is_some());
             info.provider_seen = (!seen.is_empty()).then_some(seen);
             (info.provider_conversations, info.pending_handoff) = (agents.conversations, agents.handoff);
+        }
+        if let Some(why) = self.closed_folder(&cwd) {
+            return Err(why);
         }
         let session = self.insert(info, log);
         if source.from_run {

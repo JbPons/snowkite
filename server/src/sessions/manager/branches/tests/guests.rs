@@ -2,7 +2,7 @@
 //! waits for them, they leave the folder with its session, and they are trusted as it is.
 
 use serde_json::{Value, json};
-use shared::types::{ForgetBranch, SessionInfo, TeamTag};
+use shared::types::{ForgetBranch, ProjectScripts, SessionInfo, TeamTag};
 
 use super::queue::{Project, a_while, project};
 use super::*;
@@ -83,6 +83,7 @@ async fn the_queue_waits_for_the_guests_then_all_go_home_with_their_conversation
             assert_eq!(at(&project.server, id), project.repo);
             assert!(exists(transcript(&project, &project.repo, id)));
             assert!(project.server.branch_news(id, "merged"));
+            assert_eq!(project.server.find(id).untrusted, None);
         }
         // it goes on from there
         let processes = project.server.processes();
@@ -338,6 +339,74 @@ async fn a_folder_removed_by_hand_sends_each_guest_home_once() {
             let told = project.server.events(id).iter().filter(|ev| ev["k"] == "note" && ev["text"].as_str().is_some_and(|text| text.contains("os/go"))).count();
             assert_eq!(told, 1);
         }
+        project.server.stop().await;
+    })
+    .await;
+}
+
+/// the main checkout runs a hook the user refused: a session sent back there runs without it, as a new one would be asked
+#[tokio::test]
+async fn a_guest_sent_home_is_restricted_when_that_folder_was_never_accepted() {
+    local(async {
+        for gone_by_hand in [false, true] {
+            let world = World::new();
+            let repo = world.repository("garden");
+            write(repo.join(".claude/settings.local.json"), &json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "sh hook.sh" }] }] } }).to_string());
+            let server = world.server().await;
+            let lead = lead(&server, &repo, Some("restricted"), 0).await;
+            server.turn_done(0, &lead).await;
+            // of no run, in a folder that runs nothing: nothing to ask
+            let folder = server.worktree(&lead).root;
+            let mine = start(&server, json!({ "cwd": folder, "name": "Mine", "text": "hi" }), Started::default()).await.expect("opened").id;
+            until("its process", || server.processes() == 2).await;
+            assert!(!server.process(1).launch.untrusted);
+            server.turn_done(1, &mine).await;
+            if gone_by_hand {
+                for id in [&lead, &mine] {
+                    server.manager.close(id).await.expect("closed");
+                }
+                git(&repo, &["worktree", "remove", "--force", &folder]);
+                server.manager.refresh_branch(&lead).await;
+            } else {
+                server.manager.discard_branch(&lead).await.expect("thrown away");
+            }
+            assert_eq!((at(&server, &mine), server.find(&mine).untrusted), (repo.clone(), Some(true)), "gone by hand: {gone_by_hand}");
+            assert!(server.noted(&mine, st().worktree.restricted_home));
+            let processes = server.processes();
+            server.send(&mine, "again");
+            until("its process", || server.processes() == processes + 1).await;
+            assert!(server.last_process().launch.untrusted);
+            server.stop().await;
+        }
+    })
+    .await;
+}
+
+/// the removal may take a while (an archive script): nothing new is let into the folder meanwhile
+#[tokio::test]
+#[cfg_attr(windows, ignore = "its archive script is an sh command")]
+async fn no_session_is_started_in_a_folder_while_it_is_being_left() {
+    local(async {
+        let (project, ids) = crew().await;
+        let [lead, ada, _] = &ids;
+        rest(&project, &ids).await;
+        let folder = project.server.worktree(lead).root;
+        let scripts = ProjectScripts { archive: "sleep 1".to_owned(), ..ProjectScripts::default() };
+        project.server.deps.choices.borrow_mut().scripts.insert(project.repo.display().to_string(), scripts);
+        let late = || start(&project.server, json!({ "cwd": folder, "name": "Late", "text": "hi" }), Started::default());
+        let refused = |said: Result<SessionInfo, Refused>| matches!(said, Err(Refused::Said(said)) if said == (st().worktree.folder_leaving)("Lead"));
+        // asked as the removal begins, and in the middle of it; boxed: a session's making is a large future
+        let (first, left, second) = tokio::join!(Box::pin(late()), Box::pin(project.server.manager.discard_branch(lead)), async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            (Box::pin(late()).await, Box::pin(project.server.manager.duplicate(ada, None, false)).await)
+        });
+        left.expect("thrown away");
+        assert!(refused(first));
+        assert!(refused(second.0));
+        assert_eq!(second.1.map(|copy| copy.name), Err((st().worktree.folder_leaving)("Lead")));
+        assert_eq!(project.server.manager.list().len(), 3);
+        // once it is gone, as any folder that is not there
+        assert!(late().await.is_err());
         project.server.stop().await;
     })
     .await;

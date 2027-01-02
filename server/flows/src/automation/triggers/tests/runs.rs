@@ -450,7 +450,7 @@ fn a_run_on_another_agent_goes_through_the_refusal() {
         let started = Rc::new(RefCell::new(Vec::new()));
         let (triggers, kept) = (Rc::downgrade(&it.triggers), started.clone());
         // what the server does once a place is free: refused when the trigger changed while the run waited
-        it.office.start.replace(Some(Box::new(move |trigger: Trigger, _, tune| {
+        it.office.start.replace(Some(Box::new(move |trigger: Trigger, _, _, tune| {
             let current = triggers.upgrade().and_then(|triggers| triggers.get(&trigger.id));
             let refusal = run_refusal(current.as_ref(), &trigger, &tune, false);
             if refusal.is_none() {
@@ -725,13 +725,13 @@ fn does_not_take_a_run_that_happened_for_a_missed_one() {
 }
 
 /// A start that waits for one of the live places, all taken at first.
-fn seated() -> (Setup, Rc<Seats>, Rc<Live>) {
+pub(super) fn seated() -> (Setup, Rc<Seats>, Rc<Live>) {
     let it = setup_at(at(12, 17, 9, 0, 5));
     let live = Rc::new(Live { count: Cell::new(MAX_LIVE), told: RefCell::default(), now: Cell::new(it.office.now.get()) });
     let seats = Seats::new(live.clone(), Duration::from_secs(120 * 60), None);
     let (line, processes, count) = (seats.clone(), live.clone(), Cell::new(0));
     let count = Rc::new(count);
-    it.office.start.replace(Some(Box::new(move |_, on_wait, _| {
+    it.office.start.replace(Some(Box::new(move |_, on_wait, on_seat, _| {
         let taking = line.take(|| on_wait(MAX_LIVE), None, "");
         let (processes, count) = (processes.clone(), count.clone());
         async move {
@@ -741,6 +741,7 @@ fn seated() -> (Setup, Rc<Seats>, Rc<Live>) {
                 }
             });
             let seat = seat.map_err(|error| error.to_string())?;
+            on_seat()?;
             processes.count.set(processes.count.get() + 1);
             count.set(count.get() + 1);
             drop(seat);
@@ -841,7 +842,7 @@ fn runs_go_on_in_the_same_session_one_at_a_time() {
         let it = setup();
         let same = TriggerInput { run_in: Some(RunPlace::Same), at_once: Some(Num(5.0)), ..hooked() };
         let saved = it.add(same);
-        *it.office.start.borrow_mut() = Some(Box::new(|_, _, _| ready(Ok("the-one".to_owned())).boxed_local()));
+        *it.office.start.borrow_mut() = Some(Box::new(|_, _, _, _| ready(Ok("the-one".to_owned())).boxed_local()));
         it.set_state("the-one", SessionState::Work);
         assert_eq!(it.outcome(&saved.id, Webhook).await, Started);
         assert_eq!(it.outcome(&saved.id, Webhook).await, Queued, "five at once would be five in one conversation");

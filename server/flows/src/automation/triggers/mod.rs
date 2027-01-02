@@ -45,6 +45,9 @@ pub mod wakes;
 /// Called when a run's session waits for a place among the live ones, with their number.
 pub type OnWait = Box<dyn Fn(usize)>;
 
+/// Called once the place a run's session waited for is there, before that session is created: an error stops the start.
+pub type OnSeat = Box<dyn FnOnce() -> Result<(), String>>;
+
 /// What became of a session, as `session_ends` tells it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionEnd {
@@ -68,7 +71,15 @@ pub trait TriggerHost {
     fn zone(&self) -> TimeZone {
         TimeZone::system()
     }
-    fn start(&self, trigger: Trigger, prompt: String, on_wait: OnWait, tune: RunTune, choices: Vec<LaunchChoice>) -> LocalBoxFuture<'static, Result<String, String>>;
+    fn start(
+        &self,
+        trigger: Trigger,
+        prompt: String,
+        on_wait: OnWait,
+        on_seat: OnSeat,
+        tune: RunTune,
+        choices: Vec<LaunchChoice>,
+    ) -> LocalBoxFuture<'static, Result<String, String>>;
     fn session_state(&self, session_id: &str) -> Option<SessionState>;
     fn run_script(&self, request: ScriptRequest) -> LocalBoxFuture<'static, Result<ScriptResult, ScriptRefused>>;
     fn waits_on_answer(&self, _session_id: &str) -> bool {
@@ -256,6 +267,8 @@ struct State {
     held: bool,
     /// runs whose call was dropped and whose file could not be deleted then
     stale: Vec<String>,
+    /// from stop() on
+    stopped: bool,
     checked_at: f64,
     clock_saved_at: f64,
 }
@@ -322,7 +335,8 @@ impl State {
 /// through `TriggerHost::start`. A webhook trigger runs up to its `atOnce` sessions at once (3 when it says none), one per
 /// call; a trigger whose runs go on in the same session has one at a time; the calls beyond wait in a queue, and start as runs end or the number is raised (starting, at
 /// work, or waiting for a permission counts as working); a lower number stops nobody. Each waiting call has its file
-/// (queued.rs) until it leaves: it is back in its queue after a stop, and leaves once open_queues() says so. A cron trigger runs one at a time:
+/// (queued.rs) until it leaves: it is back in its queue after a stop, and leaves once open_queues() says so. So has a
+/// call whose session waits for one of the live places. A cron trigger runs one at a time:
 /// a clock or agent firing while a run of it works is skipped, the next minute will come; the user's own (`manual`)
 /// always starts, beside the run still at work, which then holds the clock until both are done. A pipeline's run works
 /// while somebody in the pipeline run it launched does, and that run is ended past the trigger's caps. A minute missed
@@ -403,11 +417,12 @@ impl Triggers {
 
     /// Writes a waiting call's file, before its sender is answered. One that cannot be written waits all the same.
     fn keep(&self, call: &mut Call) {
-        call.order = {
+        // one that left the queue for a place keeps the order it had
+        if call.order == 0 {
             let mut state = self.state.borrow_mut();
             state.order += 1;
-            state.order
-        };
+            call.order = state.order;
+        }
         let run = call.run.borrow().clone();
         let id = run.id.clone();
         let (payload, tune, choices, delivery) = (call.payload.clone(), call.tune.clone(), call.choices.clone(), call.delivery.clone());
@@ -444,6 +459,7 @@ impl Triggers {
     }
 
     pub fn stop(&self) {
+        self.state.borrow_mut().stopped = true;
         for timer in self.timers.take() {
             timer.abort();
         }
@@ -596,8 +612,10 @@ impl Triggers {
             for trigger in &mut state.triggers {
                 trigger.input.may_start.retain(|each| each != id);
             }
+            let seated = state.runs.iter().map(|run| run.borrow()).filter(|run| run.trigger_id == id && run.outcome == TriggerRunOutcome::Seat).map(|run| run.id.clone());
+            let queued = state.queues.iter().filter(|(each, _)| each == id).flat_map(|(_, queue)| queue).filter(|call| call.kept).map(|call| call.run.borrow().id.clone());
+            dropped = seated.chain(queued).collect::<Vec<_>>();
             state.runs.retain(|run| run.borrow().trigger_id != id);
-            dropped = state.queue(id).into_iter().flat_map(|queue| queue.iter()).filter(|call| call.kept).map(|call| call.run.borrow().id.clone()).collect::<Vec<_>>();
             state.queues.retain(|(each, _)| each != id);
             for (run, stopper) in &state.scripts {
                 if run.borrow().trigger_id == id {
@@ -838,6 +856,7 @@ impl Triggers {
                         }
                         break;
                     }
+                    next.kept = false;
                     drop(self.launch(trigger.clone(), next));
                 }
             }
@@ -1016,7 +1035,7 @@ impl Triggers {
         }
         let prompt = run_prompt(&trigger.input.prompt, call.payload.as_deref());
         let id = trigger.id.clone();
-        let opening = self.open(trigger, prompt, call);
+        let opening = self.open(trigger, prompt, call, false);
         let triggers = self.clone();
         let task = spawn_local(async move {
             opening.await;
@@ -1039,9 +1058,13 @@ impl Triggers {
         }
     }
 
-    /// The session or pipeline of a run, asked for at once; why it did not start is kept on the run.
-    fn open(self: &Rc<Self>, trigger: Trigger, prompt: String, call: Call) -> impl Future<Output = ()> + 'static {
-        let Call { run, tune, choices, seat, .. } = call;
+    /// The session or pipeline of a run, asked for at once; why it did not start is kept on the run. A webhook's session
+    /// that waits for a place has its file until the place is there, as a queued call does. Not a pipeline's, which waits
+    /// in its own file, nor one whose condition ran (`script_ran`): bringing it back would run the script again.
+    fn open(self: &Rc<Self>, trigger: Trigger, prompt: String, call: Call, script_ran: bool) -> impl Future<Output = ()> + 'static {
+        let (run, tune, choices, seat) = (call.run.clone(), call.tune.clone(), call.choices.clone(), call.seat.clone());
+        let keeps = trigger.input.kind == TriggerKind::Webhook && trigger.input.team.is_empty() && !script_ran;
+        let call = Rc::new(RefCell::new(call));
         let test = run.borrow().source == TriggerRunSource::Test;
         let name = trigger.input.name.clone();
         let starting = if test && !trigger.input.team.is_empty() {
@@ -1049,20 +1072,34 @@ impl Triggers {
         } else if test && trigger.input.script.as_ref().is_some_and(|script| script.only) {
             ready(Err(st().triggers.script_no_test.to_owned())).boxed_local()
         } else {
-            let (triggers, waiting) = (Rc::downgrade(self), run.clone());
+            let (triggers, waiting) = (Rc::downgrade(self), call.clone());
             let on_wait: OnWait = Box::new(move |places| {
                 if let Some(triggers) = triggers.upgrade() {
-                    triggers.waits_for_seat(&waiting, places);
+                    // on disk before its sender is answered
+                    if keeps {
+                        triggers.keep(&mut waiting.borrow_mut());
+                    }
+                    triggers.waits_for_seat(&waiting.borrow().run, places);
                 }
                 seat.notify_one();
             });
-            self.host.start(trigger, prompt, on_wait, tune, choices)
+            let (triggers, seated) = (Rc::downgrade(self), call.clone());
+            let on_seat: OnSeat = Box::new(move || triggers.upgrade().map_or(Ok(()), |triggers| triggers.leaves(&seated.borrow())));
+            self.host.start(trigger, prompt, on_wait, on_seat, tune, choices)
         };
         let triggers = self.clone();
         async move {
             let started = starting.await;
             if let Err(error) = &started {
                 triggers.host.log(&format!("trigger {name}: {error}"));
+            }
+            let kept = call.borrow().kept;
+            if started.is_err() && kept {
+                // cut by a stop, not refused: its file stays, for the next start
+                if triggers.state.borrow().stopped {
+                    return;
+                }
+                triggers.discard(run.borrow().id.clone());
             }
             let mut run = run.borrow_mut();
             match started {
@@ -1071,6 +1108,19 @@ impl Triggers {
             }
             run.places = None;
         }
+    }
+
+    /// A call whose place came: its file goes before its session is created, and one that cannot go does not start.
+    /// Nothing leaves once the triggers are stopped: the session could not be created any more.
+    fn leaves(&self, call: &Call) -> Result<(), String> {
+        if !call.kept {
+            return Ok(());
+        }
+        if self.state.borrow().stopped {
+            return Err(st().sessions.stopping_no_create.to_owned());
+        }
+        let id = call.run.borrow().id.clone();
+        queued::delete(&self.folder(), &id).map_err(|error| format!("cannot delete the waiting call {id}: {error}"))
     }
 
     /// Runs a run's script, then what it says: the result of a script run alone, or the start of a condition that says go.
@@ -1142,7 +1192,7 @@ impl Triggers {
         self.state.borrow_mut().turn_off_if_once(&trigger.id);
         let prompt = run_prompt(&trigger.input.prompt, call.payload.as_deref());
         let prompt = if script.give { with_output(prompt, &result.stdout) } else { prompt };
-        self.open(trigger.clone(), prompt, call).await;
+        self.open(trigger.clone(), prompt, call, true).await;
     }
 
     /// The end of a script run alone: its result is the run's, and a failed one is told like a session's.

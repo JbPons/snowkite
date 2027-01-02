@@ -1,5 +1,5 @@
-//! OFFICE_DIR/trigger-queue/<run id>.json: one file for each webhook call that waits its turn, so that it still starts
-//! after a stop. Written before the call is answered and deleted before it leaves: it may be lost, never started twice.
+//! OFFICE_DIR/trigger-queue/<run id>.json: one file for each webhook call that waits its turn or a place, so that it still
+//! starts after a stop. Written before the call is answered and deleted before it leaves: it may be lost, never started twice.
 //! What the sender posted is there and in none of the other files.
 
 use std::fs;

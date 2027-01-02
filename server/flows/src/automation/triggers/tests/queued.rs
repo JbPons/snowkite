@@ -5,9 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use shared::types::{Effort, OrEmpty, TriggerAuthor, TriggerRunOutcome::*, TriggerRunSource::Webhook};
+use shared::types::{Effort, OrEmpty, Script, TriggerAuthor, TriggerRunOutcome::*, TriggerRunSource::Webhook, TriggerScript};
 
-use super::runs::bodies;
+use super::runs::{bodies, seated};
 use super::*;
 use crate::i18n::st;
 
@@ -142,7 +142,7 @@ fn a_call_that_left_never_starts_again() {
         let again = loaded(&it);
         let left = Rc::new(RefCell::new(Vec::new()));
         let (seen, at) = (left.clone(), folder(&it));
-        *again.office.start.borrow_mut() = Some(Box::new(move |_, _, _| {
+        *again.office.start.borrow_mut() = Some(Box::new(move |_, _, _, _| {
             seen.borrow_mut().push(names(&at).len());
             ready(Ok("session-9".into())).boxed_local()
         }));
@@ -369,5 +369,126 @@ fn keeps_what_was_sent_private_and_out_of_the_other_files() {
         assert!(!fs::read_to_string(&it.file).expect("the file").contains("SECRET-b"));
         assert!(!serde_json::to_string(&it.triggers.recent_runs()).expect("JSON").contains("SECRET-b"));
         assert!(!it.office.logged.borrow().iter().any(|line| line.contains("SECRET-b")));
+    });
+}
+
+/// A webhook call answered while its session waits for one of the live places.
+async fn waiting_for_a_place() -> (Setup, Rc<Seats>, Rc<Live>, String, TriggerRun) {
+    let (it, seats, live) = seated();
+    let id = it.add(hooked()).id;
+    let waiting = it.triggers.deliver(&id, "SECRET-a".into(), Vec::new(), Some("delivery-1".into())).await;
+    assert_eq!(waiting.outcome, Seat);
+    (it, seats, live, id, waiting)
+}
+
+#[test]
+fn a_call_waiting_for_a_place_comes_back_after_a_stop_and_leaves_once() {
+    run(async {
+        let (it, _seats, _live, id, waiting) = waiting_for_a_place().await;
+        assert!(fs::read_to_string(file_of(&it, &waiting)).expect("written before the answer").contains("SECRET-a"));
+        let again = loaded(&it);
+        assert_eq!(outcome(&again, &waiting), (Queued, None));
+        assert_eq!(again.triggers.deliver(&id, "SECRET-a".into(), Vec::new(), Some("delivery-1".into())).await.id, waiting.id);
+        again.triggers.open_queues();
+        run_all(&again).await;
+        assert_eq!(bodies(&again), "a", "the last letter of SECRET-a");
+        let third = restarted(&again);
+        run_all(&third).await;
+        assert_eq!(third.started(), 0);
+    });
+}
+
+#[test]
+fn the_file_goes_with_the_wait_when_the_place_comes_or_never_does() {
+    run(async {
+        let (it, seats, live, ..) = waiting_for_a_place().await;
+        live.count.set(MAX_LIVE - 1);
+        seats.check();
+        settled().await;
+        assert_eq!(it.triggers.recent_runs()[0].outcome, Started);
+        assert!(names(&folder(&it)).is_empty());
+
+        let (it, seats, live, _, waiting) = waiting_for_a_place().await;
+        live.now.set(live.now.get() + 120.0 * 60_000.0);
+        seats.check();
+        settled().await;
+        assert_eq!(outcome(&it, &waiting).0, Failed);
+        assert!(names(&folder(&it)).is_empty());
+    });
+}
+
+#[test]
+fn a_deleted_trigger_takes_the_call_waiting_for_a_place_with_it() {
+    run(async {
+        let (it, _seats, _live, id, _) = waiting_for_a_place().await;
+        assert!(it.triggers.remove(&id, TriggerAuthor::Page).expect("saved"));
+        assert!(names(&folder(&it)).is_empty());
+    });
+}
+
+#[test]
+fn only_a_webhook_s_session_waiting_for_a_place_is_kept() {
+    run(async {
+        let (it, _seats, _live) = seated();
+        for input in [input(), TriggerInput { team: "pipeline1".into(), cwd: String::new(), ..hooked() }] {
+            let id = it.add(input).id;
+            drop(it.triggers.fire(&id, TriggerRunSource::Manual, None, no_tune(), Vec::new()));
+        }
+        // its condition ran already: bringing it back would run it twice
+        let condition = TriggerScript { script: Script { command: "true".into(), keys: Vec::new(), minutes: Num(1.0) }, cwd: String::new(), only: false, give: false };
+        let id = it.add(TriggerInput { script: Some(condition), ..hooked() }).id;
+        it.call(&id, "a").await;
+        it.office.pending.borrow_mut().pop_front().expect("at work").send(result(Some(0), "", false)).expect("heard");
+        settled().await;
+        assert_eq!(it.triggers.recent_runs().iter().filter(|run| run.outcome == Seat).count(), 3);
+        assert!(names(&folder(&it)).is_empty());
+    });
+}
+
+#[test]
+fn a_call_from_the_queue_waiting_for_a_place_keeps_its_order() {
+    run(async {
+        let (it, id, waiting) = queued(&["b", "c"]).await;
+        let (seated, _seats, _live) = seated();
+        it.office.start.replace(seated.office.start.take());
+        it.set_state("session-1", SessionState::Wait);
+        it.triggers.drain();
+        settled().await;
+        assert_eq!(outcome(&it, &waiting[0]).0, Seat);
+        let late = it.call(&id, "d").await;
+        let again = restarted(&it);
+        run_all(&again).await;
+        assert_eq!(bodies(&again), "bcd", "{late:?}");
+    });
+}
+
+#[test]
+fn a_call_whose_file_cannot_be_deleted_when_the_place_comes_does_not_start() {
+    run(async {
+        let (it, seats, live, _, waiting) = waiting_for_a_place().await;
+        let file = file_of(&it, &waiting);
+        fs::remove_file(&file).expect("removed");
+        fs::create_dir(&file).expect("a folder in the way");
+        live.count.set(MAX_LIVE - 1);
+        seats.check();
+        settled().await;
+        assert_eq!(live.count.get(), MAX_LIVE - 1, "no session was created");
+        assert_eq!(outcome(&it, &waiting).0, Failed);
+    });
+}
+
+#[test]
+fn a_place_that_comes_as_snowkite_stops_leaves_the_call_for_the_next_start() {
+    run(async {
+        let (it, seats, live, _, waiting) = waiting_for_a_place().await;
+        it.triggers.stop();
+        live.count.set(MAX_LIVE - 1);
+        seats.check();
+        settled().await;
+        assert_eq!(live.count.get(), MAX_LIVE - 1, "no session was created");
+        assert_eq!(outcome(&it, &waiting).0, Seat);
+        let again = restarted(&it);
+        run_all(&again).await;
+        assert_eq!(bodies(&again), "a", "the last letter of SECRET-a");
     });
 }

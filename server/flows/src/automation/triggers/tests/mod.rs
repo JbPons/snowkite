@@ -97,7 +97,7 @@ impl SeatRoom for Live {
 }
 
 pub type Starting = LocalBoxFuture<'static, Result<String, String>>;
-pub type Start = Box<dyn Fn(Trigger, OnWait, RunTune) -> Starting>;
+pub type Start = Box<dyn Fn(Trigger, OnWait, OnSeat, RunTune) -> Starting>;
 
 #[derive(Default)]
 pub struct Office {
@@ -134,9 +134,9 @@ impl TriggerHost for Office {
     fn zone(&self) -> TimeZone {
         self.zone.borrow().clone().unwrap_or_else(paris)
     }
-    fn start(&self, trigger: Trigger, prompt: String, on_wait: OnWait, tune: RunTune, choices: Vec<LaunchChoice>) -> Starting {
+    fn start(&self, trigger: Trigger, prompt: String, on_wait: OnWait, on_seat: OnSeat, tune: RunTune, choices: Vec<LaunchChoice>) -> Starting {
         if let Some(start) = &*self.start.borrow() {
-            return start(trigger, on_wait, tune);
+            return start(trigger, on_wait, on_seat, tune);
         }
         if trigger.input.cwd.contains("untrusted") {
             return ready(Err("not trusted".to_owned())).boxed_local();

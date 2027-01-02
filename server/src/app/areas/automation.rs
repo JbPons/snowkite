@@ -36,7 +36,7 @@ use crate::automation::teams::{self, Attached, StartAsked, Teams};
 use crate::automation::triggers::keys::TriggerKeys;
 use crate::automation::triggers::seats::{NoSeat, Refused as StillWanted, Seat, SeatRoom, Seats};
 use crate::automation::triggers::wakes::{Delivery, Lost, Wakes, WakesHost};
-use crate::automation::triggers::{OnWait, PipelineRun as TriggerPipelineRun, SessionEnd, TriggerHost, Triggers, clock_of, run_refusal};
+use crate::automation::triggers::{OnSeat, OnWait, PipelineRun as TriggerPipelineRun, SessionEnd, TriggerHost, Triggers, clock_of, run_refusal};
 use crate::automation::watch::tag_rules::{TagRuleDeps, TagRuleRunner};
 use crate::automation::watch::watcher::{AutomataDeps, AutomataWatch};
 use crate::base::environment::{build_claude_environment, without_claude_only};
@@ -781,7 +781,15 @@ async fn start_unattended(app: &App, options: SessionOptions, started: Started) 
 }
 
 impl TriggerHost for Host {
-    fn start(&self, trigger: Trigger, prompt: String, on_wait: OnWait, tune: RunTune, choices: Vec<LaunchChoice>) -> LocalBoxFuture<'static, Result<String, String>> {
+    fn start(
+        &self,
+        trigger: Trigger,
+        prompt: String,
+        on_wait: OnWait,
+        on_seat: OnSeat,
+        tune: RunTune,
+        choices: Vec<LaunchChoice>,
+    ) -> LocalBoxFuture<'static, Result<String, String>> {
         let Some(app) = self.app() else { return ready(Err(st().sessions.stopping_no_create.to_owned())).boxed_local() };
         if !trigger.input.team.is_empty() {
             let team = trigger.input.team.clone();
@@ -816,6 +824,7 @@ impl TriggerHost for Host {
         });
         self.seated(trigger.input.name.clone(), on_wait, refused, move |app| {
             async move {
+                on_seat()?;
                 let input = &trigger.input;
                 // the trigger's model belongs to its own agent: a run moved to another one takes only a model given with it
                 let own = app.automation.triggers.get(&trigger.id).and_then(|kept| kept.input.provider);

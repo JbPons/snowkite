@@ -25,6 +25,9 @@ pub(super) struct Waiting {
     pub tune: RunTune,
     pub choices: Vec<LaunchChoice>,
     pub delivery: Option<String>,
+    /// it waited for a place, its turn already come
+    #[serde(default)]
+    pub admitted: bool,
 }
 
 fn name_of(run_id: &str) -> String {

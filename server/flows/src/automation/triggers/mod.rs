@@ -229,6 +229,8 @@ struct Call {
     seat: Rc<Notify>,
     delivery: Option<String>,
     order: u64,
+    /// it waited for a place, its turn already come
+    admitted: bool,
     /// its file is on disk
     kept: bool,
     /// its file could not be deleted, which the log said
@@ -376,7 +378,7 @@ impl Triggers {
     /// those of a trigger that is gone, whose files go.
     fn restore_queues(&self, over: &HashSet<String>) {
         for waiting in queued::read(&self.folder(), |message| self.host.log(message)) {
-            let Waiting { order, mut run, payload, tune, choices, delivery, .. } = waiting;
+            let Waiting { order, mut run, payload, tune, choices, delivery, admitted, .. } = waiting;
             self.state.borrow_mut().order = order;
             if over.contains(&run.id) || self.get(&run.trigger_id).is_none() {
                 self.discard(run.id);
@@ -401,7 +403,7 @@ impl Triggers {
             if let Some(name) = delivery.clone() {
                 state.remember(Delivery { trigger_id: trigger_id.clone(), name, at: at.0, run: run.clone() });
             }
-            state.enqueue(&trigger_id, Call { run, payload, tune, choices, seat: Rc::default(), delivery, order, kept: true, stuck: false });
+            state.enqueue(&trigger_id, Call { run, payload, tune, choices, seat: Rc::default(), delivery, order, admitted, kept: true, stuck: false });
         }
     }
 
@@ -426,7 +428,7 @@ impl Triggers {
         let run = call.run.borrow().clone();
         let id = run.id.clone();
         let (payload, tune, choices, delivery) = (call.payload.clone(), call.tune.clone(), call.choices.clone(), call.delivery.clone());
-        let waiting = Waiting { version: queued::VERSION, order: call.order, run, payload, tune, choices, delivery };
+        let waiting = Waiting { version: queued::VERSION, order: call.order, run, payload, tune, choices, delivery, admitted: call.admitted };
         match queued::write(&self.folder(), &waiting) {
             Ok(()) => call.kept = true,
             Err(error) => self.host.log(&format!("cannot save the waiting call {id}, which a stop would lose: {error}")),
@@ -738,7 +740,7 @@ impl Triggers {
     /// nothing. All that it decides is done by the call itself: the run goes on whether or not the answer is waited for.
     pub fn fire(self: &Rc<Self>, id: &str, source: TriggerRunSource, payload: Option<String>, tune: RunTune, choices: Vec<LaunchChoice>) -> LocalBoxFuture<'static, TriggerRun> {
         let run = Rc::new(RefCell::new(self.new_run(id, source)));
-        self.admit(id, Call { run, payload, tune, choices, seat: Rc::default(), delivery: None, order: 0, kept: false, stuck: false })
+        self.admit(id, Call { run, payload, tune, choices, seat: Rc::default(), delivery: None, order: 0, admitted: false, kept: false, stuck: false })
     }
 
     pub fn deliver(self: &Rc<Self>, id: &str, payload: String, choices: Vec<LaunchChoice>, delivery: Option<String>) -> LocalBoxFuture<'static, TriggerRun> {
@@ -752,7 +754,7 @@ impl Triggers {
             self.state.borrow_mut().remember(Delivery { trigger_id: id.to_owned(), name, at, run: run.clone() });
         }
         let seat = Rc::new(Notify::new());
-        let call = Call { run: run.clone(), payload: Some(payload), tune: no_tune(), choices, seat: seat.clone(), delivery, order: 0, kept: false, stuck: false };
+        let call = Call { run: run.clone(), payload: Some(payload), tune: no_tune(), choices, seat: seat.clone(), delivery, order: 0, admitted: false, kept: false, stuck: false };
         let mut started = self.admit(id, call);
         async move {
             tokio::select! {
@@ -828,7 +830,8 @@ impl Triggers {
         latest.is_some_and(|run| run.outcome == TriggerRunOutcome::Skipped && run.error.as_deref() == Some(st().triggers.still_busy))
     }
 
-    /// Starts the waiting calls that now have room, oldest first; a paused trigger keeps its own waiting.
+    /// Starts the waiting calls that now have room, oldest first; a paused trigger keeps its own waiting, but not a call
+    /// that was already waiting for a place: pausing never held that one, and a one-off pauses itself as it is let in.
     pub fn drain(self: &Rc<Self>) {
         self.watch_ends();
         let stale = std::mem::take(&mut self.state.borrow_mut().stale);
@@ -841,7 +844,9 @@ impl Triggers {
         let ids: Vec<String> = self.state.borrow().queues.iter().map(|(id, _)| id.clone()).collect();
         for id in ids {
             if let Some(trigger) = self.get(&id) {
-                while self.get(&id).is_some_and(|now| now.input.enabled) && self.state.borrow_mut().queue(&id).is_some_and(|queue| !queue.is_empty()) && self.room(&trigger) > 0 {
+                while self.get(&id).is_some_and(|now| self.state.borrow_mut().queue(&id).and_then(|queue| queue.front()).is_some_and(|next| next.admitted || now.input.enabled))
+                    && self.room(&trigger) > 0
+                {
                     let Some(mut next) = self.state.borrow_mut().queue(&id).and_then(VecDeque::pop_front) else { break };
                     // its file goes before it leaves: a stop from here on loses it, and never starts it twice
                     let run_id = next.run.borrow().id.clone();
@@ -1077,7 +1082,9 @@ impl Triggers {
                 if let Some(triggers) = triggers.upgrade() {
                     // on disk before its sender is answered
                     if keeps {
-                        triggers.keep(&mut waiting.borrow_mut());
+                        let mut call = waiting.borrow_mut();
+                        call.admitted = true;
+                        triggers.keep(&mut call);
                     }
                     triggers.waits_for_seat(&waiting.borrow().run, places);
                 }

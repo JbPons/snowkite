@@ -492,3 +492,20 @@ fn a_place_that_comes_as_snowkite_stops_leaves_the_call_for_the_next_start() {
         assert_eq!(bodies(&again), "a", "the last letter of SECRET-a");
     });
 }
+
+#[test]
+fn a_one_off_waiting_for_a_place_still_starts_after_a_stop() {
+    run(async {
+        let (it, _seats, _live) = seated();
+        let id = it.add(TriggerInput { once: true, ..hooked() }).id;
+        let waiting = it.triggers.deliver(&id, "a".into(), Vec::new(), None).await;
+        assert_eq!(waiting.outcome, Seat);
+        assert!(!it.triggers.get(&id).expect("kept").input.enabled, "it turned itself off");
+        // stopped again before it could leave: it still comes back
+        let again = restarted(&loaded(&it));
+        run_all(&again).await;
+        assert_eq!(bodies(&again), "a");
+        assert_eq!(outcome(&again, &waiting), (Started, None));
+        assert!(names(&folder(&it)).is_empty());
+    });
+}

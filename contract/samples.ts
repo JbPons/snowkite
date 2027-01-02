@@ -7,7 +7,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { MoreStyleKey } from '../shared/custom-style.ts';
 import type { GitFile, GitState, PrDetail, PrPilot } from '../shared/git.ts';
-import type { ClientMessage, LoggedEvent, OfficeEvent, PermissionPrompt, Preferences, ServerMessage, SessionInfo, SessionOptions, WindowStyle, WorkerCli } from '../shared/protocol.ts';
+import type { ClientMessage, LoggedEvent, OfficeEvent, PermissionPrompt, Preferences, ResultInfo, ServerMessage, SessionInfo, SessionOptions, WindowStyle, WorkerCli } from '../shared/protocol.ts';
 import type { ShortcutAction } from '../shared/shortcuts.ts';
 import type { SimulatorApp } from '../shared/simulator-app.ts';
 import type { SimulatorSettings } from '../shared/simulator-settings.ts';
@@ -1114,7 +1114,7 @@ const server = {
           },
           feed: [{
             id: 1, at, kind: 'say', from: 'm2', text: 'Done.', members: ['m3'], files: [sentFile],
-            result: { title: 'The button', labels: ['Before'], checks: [{ command: 'npm test', label: 'Tests', status: 'passed', output: { lines: ['ok'], total: 1, read: true, image: 'abc.png', end: ['done'], tests: { passed: 3, failed: 0 } }, fixed: true }], unchecked: ['Windows: no machine here'] },
+            result: { title: 'The button', labels: ['Before'], checks: [{ command: 'npm test', label: 'Tests', status: 'passed', output: { lines: ['ok'], total: 1, read: true, image: 'abc.png', end: ['done'], tests: { passed: 3, failed: 0 } }, fixed: true }] } as Full<ResultInfo>,
             generated: { by: 'codex', prompt: 'a cat', width: 512, height: 512, run: 'image-1' }, page: { title: 'Page', url: 'https://claude.ai/code/artifact/abc', stored: 'abc.html', bundle: 'abc' },
             images: ['abc.png'], uploads: [{ id: upload, name: 'notes.txt', size: 12 }], cut: true,
           }],

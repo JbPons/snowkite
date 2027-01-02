@@ -277,6 +277,10 @@ a line cut by a crash {"seq":3,
 
 export const UNIT = { d: 86_400_000, h: 3_600_000, m: 60_000 };
 
+/** trigger-queue/frun0002.json: the webhook call behind the run of that id, still waiting when the server stopped. */
+export const WAITING_CALL = `{ "version": 1, "order": 1, "run": { "id": "frun0002", "triggerId": "trig0002", "at": "{{ago 2d}}", "source": "webhook", "outcome": "queued" }, "payload": "{\\"ref\\":\\"made-up-branch\\"}", "tune": {}, "choices": [], "delivery": null }
+`;
+
 /** A file of FILES with its blanks filled: the folders of this run, dates near now, keys made for the run. */
 export function filled(text: string, folders: Record<string, string>) {
   const now = Date.now();

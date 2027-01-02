@@ -7,7 +7,7 @@ import path from 'node:path';
 import { type TestContext, test } from 'node:test';
 import type { ServerMessage } from '../shared/protocol.ts';
 import { beforeStop, type Page, start, until } from './harness.ts';
-import { deadProxy, FILES, filesUnder, filled, NO_PROXY_SUPPORT, UNIT } from './office-data.ts';
+import { deadProxy, FILES, filesUnder, filled, NO_PROXY_SUPPORT, UNIT, WAITING_CALL } from './office-data.ts';
 import { WINDOWS } from './stand-in.ts';
 
 // what the server makes without saying a mode gets the same one on every computer
@@ -45,8 +45,9 @@ function claudeHome(home: string, work: string) {
   return project;
 }
 
-/** A server started on the made-up data folder, a page connected to it. `damage`: files put there with this text instead. */
-async function office(t: TestContext, damage: Record<string, string> = {}) {
+/** A server started on the made-up data folder, a page connected to it. `damage`: files put there with this text, instead of
+ *  or beside those of FILES. */
+async function office(t: TestContext, damage: Record<string, string> = {}, placed?: (folders: Record<string, string>) => void) {
   const proxy = await deadProxy(t);
   /** each file as it was put there, before the server saw it */
   const given = new Map<string, string>();
@@ -55,7 +56,8 @@ async function office(t: TestContext, damage: Record<string, string> = {}) {
     env: proxy.env,
     prepare: ({ office, roots, work, home }) => {
       const folders = { office, roots, work, home, project: PROJECT, realRoots: realpathSync(roots) };
-      for (const [name, content] of Object.entries(FILES)) {
+      placed?.(folders);
+      for (const [name, content] of Object.entries({ ...FILES, ...damage })) {
         const file = path.join(office, name);
         const text = damage[name] ?? filled(content, folders);
         given.set(name, text);
@@ -325,6 +327,24 @@ test('the triggers, their keys and the access of another program', OFFLINE, asyn
   assert.match(key, /^[\w-]{43}\n$/);
   assert.ok(renewed.state.externalMcp?.endsWith(`/${key.trim()}`));
   isMode('mcp-key', '600');
+});
+
+test('a webhook call that still waited comes back, and leaves once', OFFLINE, async (t) => {
+  // its trigger is turned off: the call stays in its queue until it is turned on
+  const off = (text: string) => text.replace('"enabled": true', '"enabled": false');
+  let folders: Record<string, string> = {};
+  const { page, at, written, stop } = await office(t, {
+    get 'triggers.json'() { return off(filled(FILES['triggers.json'], folders)); },
+    get 'trigger-queue/frun0002.json'() { return filled(WAITING_CALL, folders); },
+  }, (given) => { folders = given; });
+  const { state } = await page.wait('triggers');
+  assert.deepEqual(state.runs.map(({ id, outcome }) => [id, outcome]), [['frun0001', 'started'], ['frun0002', 'queued']]);
+  assert.ok(!JSON.stringify(state).includes('made-up-branch'), 'what was posted is never told to a page');
+  page.send({ t: 'saveTrigger', id: 'trig0002', trigger: { ...state.triggers[1], enabled: true } });
+  await page.wait('triggers', { state: { runs: { 1: { outcome: 'started' } } } });
+  assert.ok(!existsSync(at('trigger-queue/frun0002.json')), 'its file is gone as it leaves');
+  await written('triggers.json', 'started');
+  await stop();
 });
 
 test('the bots, their tokens never told to a page', OFFLINE, async (t) => {

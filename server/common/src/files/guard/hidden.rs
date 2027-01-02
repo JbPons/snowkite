@@ -40,7 +40,7 @@ const ACCOUNT_KEY_FILES: [&str; 5] =
     ["accounts/*/.credentials.json*", "accounts/*/.claude.json*", "accounts/*/backups/.claude.json*", "agent-accounts/*/auth.json*", "agent-accounts/*/credentials/*"];
 /// With the key files, what Snowkite writes in OFFICE_DIR at any time, hidden before it exists: a session started earlier
 /// must not reach it either. A `*` stands for any part of one name.
-const WRITTEN: [&str; 13] = [
+const WRITTEN: [&str; 14] = [
     "agent-accounts/",
     "processes/",
     "browsers/",
@@ -54,6 +54,7 @@ const WRITTEN: [&str; 13] = [
     "simulator-launches.json",
     "simulators-films/",
     "emulators-films/",
+    "trigger-queue/",
 ];
 
 /// Whether the disks of this system read one file under other letters: a Mac and Windows.
@@ -275,6 +276,13 @@ mod tests {
         for file in ["simulators.json", "emulators.json", "simulator-apps.json", "simulator-launches.json", "simulators-films/a.mp4", "emulators-films/a.mp4"] {
             assert!(is_hidden_path(&office.join(file), &hidden), "{file}");
         }
+    }
+
+    /// hides what the waiting webhook calls carried before the first one waits
+    #[test]
+    fn hides_the_waiting_webhook_calls() {
+        let Office { _folder, office, .. } = office();
+        assert!(is_hidden_path(&office.join("trigger-queue/abcdef0123.json"), &hidden_paths(&office)));
     }
 
     /// hides the apps of the Mac allowed for good before the first one is: a session would allow itself another

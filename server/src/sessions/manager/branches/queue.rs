@@ -10,14 +10,14 @@ use shared::types::{AttentionKind, BranchStatus, MergeProblem, MergeState, Num, 
 use tokio::sync::watch;
 use tokio::task::spawn_local;
 
-use super::chosen::Checked;
-use super::is_busy;
+use super::chosen::CheckEnd;
+use super::{Held, is_busy};
 use crate::base::{random_hex, text};
 use crate::git::worktrees::rebase::{Rebased, put_back, put_back_left, rebase_branch};
 use crate::git::worktrees::starts::BaseRefs;
 use crate::git::worktrees::{Landing, branch_status, is_from_fork, land_branch, project_of};
 use crate::i18n::{Merge, QueueFix, st};
-use crate::sessions::manager::SessionManager;
+use crate::sessions::manager::{Checked, SessionManager};
 use crate::sessions::session::{Session, TurnEnd};
 
 /// One queue: the main repository and the base its sessions land on.
@@ -70,7 +70,7 @@ fn line_of(session: &Session) -> Option<Line> {
 }
 
 /// At rest: not at work, no message waiting, its setup script over.
-fn ready(session: &Session) -> bool {
+fn at_rest(session: &Session) -> bool {
     let info = session.snapshot();
     !is_busy(&info) && !session.is_preparing() && info.queued.is_none() && !info.worktree.is_some_and(|worktree| worktree.setting_up)
 }
@@ -99,6 +99,21 @@ fn block(name: &str, body: &str) -> String {
 }
 
 impl SessionManager {
+    /// Nothing is under way on the session's branch: it, its guests and its pipeline run are all at rest.
+    fn ready(&self, session: &Session) -> bool {
+        let info = session.snapshot();
+        at_rest(session)
+            && !info.team.is_some_and(|team| self.deps.run_at_work(&team.run_id))
+            && info.worktree.is_none_or(|worktree| self.guests(&worktree.root).iter().all(|guest| at_rest(guest)))
+    }
+
+    /// The turns its session and guests have taken: one more means the folder may not hold what was checked.
+    fn turns_in(&self, session: &Session) -> f64 {
+        let info = session.snapshot();
+        let guests = info.worktree.map_or_else(Vec::new, |worktree| self.guests(&worktree.root));
+        info.turns.0 + guests.iter().map(|guest| guest.snapshot().turns.0).sum::<f64>()
+    }
+
     /// Puts a session's branch in the queue of its base: also while its agent works, the queue then waits for it.
     pub async fn queue_branch(&self, id: &str) -> Result<(), String> {
         let (session, worktree) = self.isolated(id)?;
@@ -120,7 +135,7 @@ impl SessionManager {
         // read again: another click (another tab) may have asked meanwhile, or it was switched off
         let now = self.may_queue(&session)?;
         // one at work may still commit something
-        if status.ahead.0 == 0.0 && status.dirty.0 == 0.0 && !is_busy(&session.snapshot()) && !session.is_preparing() {
+        if status.ahead.0 == 0.0 && status.dirty.0 == 0.0 && self.ready(&session) {
             session.set_worktree(Some(WorktreeInfo { status: Some(status), merge: None, ..now }));
             return Err(st().worktree.nothing_to_merge.to_owned());
         }
@@ -158,10 +173,13 @@ impl SessionManager {
         Ok(())
     }
 
-    /// A session closed at its work leaves the queue, which would otherwise land it half done.
+    /// A session or a guest closed at its work takes the branch out of the queue, which would otherwise land it half
+    /// done.
     pub(in crate::sessions::manager) fn leave_if_working(&self, session: &Session) {
-        if is_busy(&session.snapshot()) {
-            self.drop_place(session);
+        if is_busy(&session.snapshot())
+            && let Some(holder) = self.holder_of(session)
+        {
+            self.drop_place(&holder);
         }
     }
 
@@ -173,9 +191,10 @@ impl SessionManager {
         set_merge(session, None);
     }
 
-    /// Stops the check of this session, if one runs: it keeps its place.
+    /// Stops the check of the folder this session works in, if one runs: its branch keeps its place.
     pub(in crate::sessions::manager) fn stop_check(&self, session: &Session) {
-        let info = session.snapshot();
+        let Some(holder) = self.holder_of(session) else { return };
+        let info = holder.snapshot();
         if place_of(&info).is_some_and(|place| place.stage == QueueStage::Checking)
             && let Some(worktree) = info.worktree
         {
@@ -183,8 +202,8 @@ impl SessionManager {
         }
     }
 
-    /// Looks at every queue again: something may have freed one.
-    pub(in crate::sessions::manager) fn wake_queues(&self) {
+    /// Looks at every queue again: something may have freed one, such as a run that stopped being at work.
+    pub fn wake_queues(&self) {
         if !self.all().iter().any(|session| queued(session)) {
             return;
         }
@@ -213,7 +232,7 @@ impl SessionManager {
 
     /// The first session at rest in the order of the queue; the others keep their place.
     fn next_in(&self, line: &Line) -> Option<Rc<Session>> {
-        let waiting = self.all().into_iter().filter(|session| line_of(session).as_ref() == Some(line) && ready(session));
+        let waiting = self.all().into_iter().filter(|session| line_of(session).as_ref() == Some(line) && self.ready(session));
         let placed = waiting.filter_map(|session| place_of(&session.snapshot()).map(|place| (place.at.0, session)));
         placed.min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id().cmp(&b.1.id()))).map(|(_, session)| session)
     }
@@ -251,7 +270,7 @@ impl SessionManager {
         let status = branch_status(&root, &worktree.base).await;
         let refs = BaseRefs::of(&root, &worktree.base).await;
         // nothing starts once Snowkite is quitting
-        if self.stopping() || !self.still(&session, &place) || !ready(&session) {
+        if self.stopping() || !self.still(&session, &place) || !self.ready(&session) {
             return;
         }
         let status = match status {
@@ -266,7 +285,7 @@ impl SessionManager {
             if place.stage == QueueStage::Landing {
                 let _step = self.step();
                 session.hold();
-                self.leave_landed(&session).await;
+                self.leave_landed(&session, None, None).await;
             } else {
                 self.nothing_left(&session);
             }
@@ -286,8 +305,10 @@ impl SessionManager {
             set_place(&session, &place, QueueStage::Rebasing);
             self.save_now();
             session.hold();
+            let held = Held::new(&self.guests(&worktree.root));
             let rebased = rebase_branch(&root, &worktree.branch, refs.tip()).await;
             session.finish_preparing(true);
+            drop(held);
             drop(step);
             if self.stopping() || !self.still(&session, &place) {
                 return;
@@ -303,12 +324,13 @@ impl SessionManager {
                 Err(error) => return self.stop_there(&session, MergeProblem::Git { text: error.0 }),
             }
             // what was sent meanwhile has left
-            if !ready(&session) {
+            if !self.ready(&session) {
                 return set_place(&session, &place, QueueStage::Waiting);
             }
         }
         set_place(&session, &place, QueueStage::Checking);
-        let turns = session.snapshot().turns;
+        let turns = self.turns_in(&session);
+        let started = self.deps.now();
         let (stop, over) = self.begin_script(&worktree.root);
         let checked = self.run_check(&main_root, &root, &worktree.branch, stop).await;
         let stopped = self.end_script(&worktree.root, over);
@@ -316,16 +338,19 @@ impl SessionManager {
             return;
         }
         // it went to work meanwhile: what was checked may not be what it holds
-        if stopped || !ready(&session) || session.snapshot().turns != turns {
+        if stopped || !self.ready(&session) || self.turns_in(&session) != turns {
             return set_place(&session, &place, QueueStage::Waiting);
         }
         match checked {
-            Checked::Green => self.land_checked(&session, &place, &worktree, head, merge).await,
-            Checked::Stopped => set_place(&session, &place, QueueStage::Waiting),
-            Checked::NotRun => self.stop_there(&session, MergeProblem::NoCheck),
-            Checked::NoStart { code, output } => self.stop_there(&session, MergeProblem::NoStart { code, output: text::slice(&output, -OUTPUT_KEPT, None) }),
-            Checked::TimedOut { minutes, output } => self.stop_there(&session, MergeProblem::TimedOut { minutes, output: text::slice(&output, -OUTPUT_KEPT, None) }),
-            Checked::Red { command, code, output } => {
+            CheckEnd::Green { command } => {
+                let ran = (command, self.deps.now() - started);
+                self.land_checked(&session, &place, &worktree, head, merge, ran).await;
+            }
+            CheckEnd::Stopped => set_place(&session, &place, QueueStage::Waiting),
+            CheckEnd::NotRun => self.stop_there(&session, MergeProblem::NoCheck),
+            CheckEnd::NoStart { code, output } => self.stop_there(&session, MergeProblem::NoStart { code, output: text::slice(&output, -OUTPUT_KEPT, None) }),
+            CheckEnd::TimedOut { minutes, output } => self.stop_there(&session, MergeProblem::TimedOut { minutes, output: text::slice(&output, -OUTPUT_KEPT, None) }),
+            CheckEnd::Red { command, code, output } => {
                 let prompt = (st().prompt.queue_fix)(merge, QueueFix::Red { command: &command, code: code.0 }) + &block("check-output", &text::slice(&output, -OUTPUT_TOLD, None));
                 let problem = MergeProblem::Red { code, output: text::slice(&output, -OUTPUT_KEPT, None) };
                 self.send_back(&session, &place, QueueStage::Fixing, Some(QueueReturn::Red), problem, &prompt);
@@ -348,11 +373,12 @@ impl SessionManager {
     }
 
     /// Lands the commit the check ran on, and that one only.
-    async fn land_checked(&self, session: &Rc<Session>, place: &Place, worktree: &WorktreeInfo, head: String, merge: Merge<'_>) {
+    async fn land_checked(&self, session: &Rc<Session>, place: &Place, worktree: &WorktreeInfo, head: String, merge: Merge<'_>, (command, ms): (String, f64)) {
         let _step = self.step();
         set_place(session, place, QueueStage::Landing);
         self.save_now();
         session.hold();
+        let held = Held::new(&self.guests(&worktree.root));
         let landing = Landing {
             main_root: PathBuf::from(&worktree.main_root),
             worktree_root: PathBuf::from(&worktree.root),
@@ -360,8 +386,9 @@ impl SessionManager {
             base: worktree.base.clone(),
             checked: Some(head.clone()),
         };
-        let Err(problem) = land_branch(landing).await else { return self.leave_landed(session).await };
+        let Err(problem) = land_branch(landing).await else { return self.leave_landed(session, Some(command), Some(ms)).await };
         session.finish_preparing(true);
+        drop(held);
         if self.stopping() || !self.still(session, place) {
             return;
         }
@@ -387,14 +414,21 @@ impl SessionManager {
     }
 
     /// Its branch is in the base: it goes home. Called with the session held.
-    async fn leave_landed(&self, session: &Rc<Session>) {
+    async fn leave_landed(&self, session: &Rc<Session>, command: Option<String>, ms: Option<f64>) {
         self.landed(session, false, |text| self.stop_there(session, MergeProblem::Git { text })).await;
+        self.tell_merged(&session.id(), command, ms);
+    }
+
+    /// Told once: what was saved no longer says the branch is landing.
+    pub(super) fn tell_merged(&self, id: &str, command: Option<String>, ms: Option<f64>) {
+        self.save_now();
+        self.deps.on_merged(id, Checked { command, ms, at: self.deps.now() });
     }
 
     /// Wakes the session for what needs its judgement, twice at most.
     fn send_back(&self, session: &Rc<Session>, place: &Place, stage: QueueStage, why: Option<QueueReturn>, problem: MergeProblem, prompt: &str) {
         // a message waiting goes first: the branch is looked at again once the session is at rest
-        if !ready(session) {
+        if !self.ready(session) {
             return set_place(session, place, QueueStage::Waiting);
         }
         let returns = place.returns.map_or(0.0, |returns| returns.0) + 1.0;
@@ -411,10 +445,11 @@ impl SessionManager {
     /// Out of the queue with what the user has to know.
     fn stop_there(&self, session: &Rc<Session>, problem: MergeProblem) {
         let note = (st().worktree.queue_stopped)(&problem);
-        set_merge(session, Some(MergeState::Failed { problem, then_off: false, queued: true }));
+        set_merge(session, Some(MergeState::Failed { problem: problem.clone(), then_off: false, queued: true }));
         session.announce(OfficeEvent::Note { text: note });
         let info = session.snapshot();
         self.deps.on_attention(AttentionKind::Error, &info);
+        self.deps.on_queue_stopped(&info.id, &problem);
         self.look_again(&info.id);
     }
 
@@ -430,13 +465,16 @@ impl SessionManager {
         if self.stopping() {
             return;
         }
-        if let Some(place) = place_of(&session.snapshot()) {
+        // a guest's turn cut or failed leaves work as half done as the session's own
+        if let Some(holder) = self.holder_of(session)
+            && let Some(place) = place_of(&holder.snapshot())
+        {
             let crashed = how == TurnEnd::Exited && session.state() == SessionState::Error;
             if how == TurnEnd::Interrupted {
-                self.drop_place(session);
+                self.drop_place(&holder);
             } else if how == TurnEnd::Failed || crashed {
-                self.stop_there(session, MergeProblem::Stopped);
-            } else if how == TurnEnd::Done && place.stage == QueueStage::Fixing {
+                self.stop_there(&holder, MergeProblem::Stopped);
+            } else if how == TurnEnd::Done && place.stage == QueueStage::Fixing && Rc::ptr_eq(&holder, session) {
                 // fixed: to the end of the queue
                 set_place(session, &Place { at: Num(self.deps.now()), ..place }, QueueStage::Waiting);
             }
@@ -457,7 +495,8 @@ impl SessionManager {
                 set_place(&session, &place, QueueStage::Waiting);
             }
             // cut while it worked and not resumed: what it left may be half done
-            if session.state() == SessionState::Error {
+            let cut_guest = place.stage != QueueStage::Landing && self.guests(&worktree.root).iter().any(|guest| guest.state() == SessionState::Error);
+            if session.state() == SessionState::Error || cut_guest {
                 self.stop_there(&session, MergeProblem::Stopped);
             }
         }

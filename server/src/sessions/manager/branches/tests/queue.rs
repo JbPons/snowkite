@@ -9,16 +9,16 @@ use super::*;
 use crate::git::worktrees::{BranchNote, set_branch_note};
 use crate::i18n::st;
 
-struct Project {
-    world: World,
-    repo: PathBuf,
-    server: Server,
+pub(super) struct Project {
+    pub world: World,
+    pub repo: PathBuf,
+    pub server: Server,
     /// the command of the project, and its limit in minutes
     check: (String, Option<f64>),
 }
 
 /// A repository with an identity of its own (the rebase is Snowkite's git) and a check.
-async fn project() -> Project {
+pub(super) async fn project() -> Project {
     let world = World::new();
     let repo = world.repository("garden");
     git(&repo, &["config", "user.name", "Test"]);
@@ -42,13 +42,13 @@ impl Project {
         choices.scripts.insert(self.repo.display().to_string(), scripts);
     }
 
-    fn check_is(&mut self, command: &str, minutes: Option<f64>) {
+    pub fn check_is(&mut self, command: &str, minutes: Option<f64>) {
         self.check = (command.to_owned(), minutes);
         self.configure(&self.server);
     }
 
     /// Another server on the same folder, as after a stop.
-    async fn again(&mut self) {
+    pub async fn again(&mut self) {
         self.server = self.world.server().await;
         self.configure(&self.server);
     }
@@ -61,18 +61,18 @@ impl Project {
     }
 
     /// The same, with one commit of `files` and its turn over.
-    async fn done(&self, name: &str, number: usize, files: &[(&str, &str)]) -> String {
+    pub async fn done(&self, name: &str, number: usize, files: &[(&str, &str)]) -> String {
         let id = self.session(name, number).await;
         self.commit(&id, files);
         self.server.turn_done(number, &id).await;
         id
     }
 
-    fn folder(&self, id: &str) -> PathBuf {
+    pub fn folder(&self, id: &str) -> PathBuf {
         PathBuf::from(self.server.worktree(id).root)
     }
 
-    fn commit(&self, id: &str, files: &[(&str, &str)]) {
+    pub fn commit(&self, id: &str, files: &[(&str, &str)]) {
         let folder = self.folder(id);
         for (file, text) in files {
             write(folder.join(file), text);
@@ -81,51 +81,51 @@ impl Project {
         git(&folder, &["commit", "-q", "-m", &format!("change {}", files[0].0)]);
     }
 
-    async fn queue(&self, id: &str) {
+    pub async fn queue(&self, id: &str) {
         self.server.manager.queue_branch(id).await.expect("queued");
     }
 
-    fn hold(&self) {
+    pub fn hold(&self) {
         write(self.world.base.join("hold"), "");
     }
 
-    fn let_go(&self) {
+    pub fn let_go(&self) {
         std::fs::remove_file(self.world.base.join("hold")).expect("it was held");
     }
 
     /// The checks started: branch and commit.
-    fn checked(&self) -> Vec<(String, String)> {
+    pub fn checked(&self) -> Vec<(String, String)> {
         let text = std::fs::read_to_string(self.world.base.join("checked")).unwrap_or_default();
         text.lines().filter_map(|line| line.split_once(' ')).map(|(branch, head)| (branch.to_owned(), head.to_owned())).collect()
     }
 
-    async fn checks(&self, count: usize) {
+    pub async fn checks(&self, count: usize) {
         until("the check", || self.checked().len() == count).await;
     }
 
     /// The commits of main, oldest first.
-    fn main(&self) -> Vec<String> {
+    pub fn main(&self) -> Vec<String> {
         git(&self.repo, &["log", "--reverse", "--format=%s", "main"]).lines().map(str::to_owned).collect()
     }
 
-    async fn stage(&self, id: &str, stage: &str) {
+    pub async fn stage(&self, id: &str, stage: &str) {
         until(stage, || self.server.merge_card(id)["stage"] == stage).await;
     }
 
-    async fn out(&self, id: &str) {
+    pub async fn out(&self, id: &str) {
         until("out of the queue", || self.server.worktree(id).merge.is_none()).await;
     }
 
-    fn sent(&self, number: usize) -> Vec<String> {
+    pub fn sent(&self, number: usize) -> Vec<String> {
         self.server.process(number).sent()
     }
 
-    async fn asked(&self, number: usize, messages: usize) {
+    pub async fn asked(&self, number: usize, messages: usize) {
         until("the instruction", || self.sent(number).len() == messages).await;
     }
 }
 
-async fn a_while() {
+pub(super) async fn a_while() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use shared::types::{BranchNews, OfficeEvent, OwnMessage, ToastKind, WorktreeInfo};
 
-use super::check_free;
+use super::{Held, last_name};
 use crate::git::worktrees::{
     BranchNote, branch_status, check_on_branch, commit_work, delete_branch, delete_made_branch, drop_branch, forget_conversation, local_files, remove_worktree, set_branch_note,
 };
@@ -16,7 +16,7 @@ impl SessionManager {
     /// Throws an isolated session's branch away, with its folder: the session goes on in the main checkout.
     pub async fn discard_branch(&self, id: &str) -> Result<(), String> {
         let (session, _) = self.isolated(id)?;
-        check_free(&session)?;
+        self.check_free(&session)?;
         self.leave_worktree(&session, BranchNews::Discarded).await
     }
 
@@ -41,9 +41,13 @@ impl SessionManager {
         let WorktreeInfo { branch, base, root, main_root, home, .. } = worktree;
         let main_root = Path::new(main_root);
         let merged = what == BranchNews::Merged;
-        session.stop_for_move(st().sessions.stopped.moved).await;
-        self.stop_setup(root).await;
         let stays = worktree.own && merged;
+        // whoever else works in a folder about to go leaves it too
+        let guests = if stays { Vec::new() } else { self.guests(root) };
+        let _held = Held::new(&guests);
+        session.stop_for_move(st().sessions.stopped.moved).await;
+        self.stop_guests(&guests).await;
+        self.stop_setup(root).await;
         if !worktree.borrowed && !stays {
             self.archive_worktree(main_root, Path::new(root), branch).await;
         }
@@ -72,10 +76,13 @@ impl SessionManager {
                 Err(error) => self.deps.log(&format!("cannot delete the branch {branch}: {}", error.0)),
             }
         }
+        let news = OfficeEvent::Branch { what, branch: branch.clone(), base: base.clone(), behind: None };
+        // the guests first: a stop in between finds the session still there to send the others
+        self.send_home(&guests, home, &news).await;
         self.move_transcripts(&info, &info.cwd, home).await;
         session.relocate(home, None)?;
         self.refresh_git(&info.id);
-        session.announce(OfficeEvent::Branch { what, branch: branch.clone(), base: base.clone(), behind: None });
+        session.announce(news);
         if let Some(text) = kept {
             session.announce(OfficeEvent::Note { text });
         }
@@ -100,18 +107,26 @@ impl SessionManager {
         let conversation = info.conversation_id.clone().unwrap_or_else(|| info.id.clone());
         let note = BranchNote { name: Some(info.name.clone()), conversation: Some(conversation), base: Some(base.clone()), ..BranchNote::default() };
         self.stop_setup(&worktree.root).await;
+        let guests = if worktree.own && !discard { Vec::new() } else { self.guests(&worktree.root) };
+        let _held = Held::new(&guests);
+        let leave = async || {
+            self.stop_guests(&guests).await;
+            guests.iter().for_each(|guest| self.deps.before_worktree_removal(&guest.id()));
+        };
         let put_away = async {
             if worktree.own && !discard {
                 // the folder was there before the session: it stays as the session leaves it, and is found again if resumed
                 set_branch_note(main_root, branch, &BranchNote { made: Some("no".to_owned()), ..note }).await
             } else if discard {
                 self.deps.before_worktree_removal(&info.id);
+                leave().await;
                 if !worktree.borrowed {
                     self.archive_worktree(main_root, root, branch).await;
                 }
                 drop_branch(main_root, branch, Some(root), None).await
             } else if !root.exists() {
                 // its folder went (by hand): what was committed stays on the branch, and git forgets the folder
+                leave().await;
                 set_branch_note(main_root, branch, &note).await?;
                 remove_worktree(main_root, root, true).await
             } else {
@@ -129,6 +144,7 @@ impl SessionManager {
                     return Ok(());
                 }
                 self.deps.before_worktree_removal(&info.id);
+                leave().await;
                 // what cannot be read is kept, rather than lost
                 if status.is_none_or(|status| status.ahead.0 > 0.0 || status.dirty.0 > 0.0) {
                     commit_work(root, &info.name).await?;
@@ -142,6 +158,15 @@ impl SessionManager {
         if let Err(error) = put_away.await {
             self.deps.log(&format!("cannot put away the branch of {}: {}", info.name, error.0));
             return Err((st().worktree.put_away_failed)(&info.name, &error.0));
+        }
+        // a folder kept for its local files keeps its guests too
+        if !root.exists() {
+            let news = if discard {
+                OfficeEvent::Branch { what: BranchNews::Discarded, branch: branch.clone(), base: base.clone(), behind: None }
+            } else {
+                OfficeEvent::Note { text: (st().worktree.folder_gone)(branch, &last_name(&worktree.home)) }
+            };
+            self.send_home(&guests, home, &news).await;
         }
         self.move_transcripts(&info, &info.cwd, home).await;
         Ok(())

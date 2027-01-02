@@ -7,7 +7,6 @@ use shared::types::{BranchNews, BranchRow, CleanedBranch, FolderRepo, Num};
 
 use tokio::task::spawn_local;
 
-use super::check_free;
 use crate::git::worktrees::{branch_status, check_on_branch, drop_branch, folder_repo, list_branches};
 use crate::i18n::st;
 use crate::sessions::manager::SessionManager;
@@ -29,7 +28,7 @@ impl SessionManager {
 
     /// A run done with nothing left in its worktree gives it back at once: a trigger that fires often would pile them up.
     pub(super) fn tidy_run(&self, session: Rc<Session>) {
-        let Some(worktree) = session.snapshot().worktree.filter(|_| check_free(&session).is_ok()) else { return };
+        let Some(worktree) = session.snapshot().worktree.filter(|_| self.check_free(&session).is_ok()) else { return };
         session.hold();
         let manager = self.rc();
         spawn_local(async move {
@@ -77,7 +76,7 @@ impl SessionManager {
             // what the user agreed to lose is what they saw: new commits or more changes since are not part of it
             let unseen = row.local_files.iter().any(|file| !wanted.local_files.contains(file)) || (row.unread && !wanted.unread);
             let changed = !row.merged && (row.head != wanted.head || row.dirty.0 > wanted.dirty.0 || unseen);
-            if row.in_use || changed || session.as_ref().is_some_and(|session| check_free(session).is_err()) {
+            if row.in_use || changed || session.as_ref().is_some_and(|session| self.check_free(session).is_err()) {
                 failed.push(name);
                 continue;
             }

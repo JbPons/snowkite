@@ -49,7 +49,10 @@ impl SessionManager {
         if self.folder_trusted(&info.cwd) {
             return true;
         }
-        info.worktree.as_ref().is_some_and(|worktree| self.folder_trusted(&worktree.home) && code_of(&info.cwd) == code_of(&worktree.home))
+        match &info.worktree {
+            Some(worktree) => self.folder_trusted(&worktree.home) && code_of(&info.cwd) == code_of(&worktree.home),
+            None => self.lead_of(info.team.as_ref(), &info.cwd).is_some_and(|lead| self.trusted_as(&lead, &info.cwd)),
+        }
     }
 
     /// The folder of a session whose code may be run for it: one still trusted now, not only when it started.
@@ -118,16 +121,22 @@ impl SessionManager {
             return Err(Refused::Said(refused));
         }
         let cwd = self.allowed(&options.cwd).ok_or_else(|| Refused::Said(st().sessions.outside_roots.to_owned()))?;
-        // a folder running code of its own (hooks, MCP servers, settings) needs the user's word once (see trust.rs)
-        let trusted = self.folder_trusted(&cwd);
-        if !trusted && options.trust.is_none() {
-            let code = folder_code(Path::new(&cwd));
-            return Err(Refused::TrustNeeded { cwd, code });
-        }
-        if !trusted && options.trust == Some(Trust::Folder) {
-            self.state.borrow_mut().trusted.add(&cwd).map_err(|error| Refused::Said(error.to_string()))?;
-        }
-        let restricted = !trusted && options.trust == Some(Trust::Restricted);
+        let restricted = match self.lead_of(started.team.as_ref(), &cwd) {
+            // an agent of a run in its lead's worktree: as the lead is, and the folder is never added to the trusted ones
+            Some(lead) => !self.trusted_as(&lead, &cwd) || options.trust == Some(Trust::Restricted),
+            // a folder running code of its own (hooks, MCP servers, settings) needs the user's word once (see trust.rs)
+            None => {
+                let trusted = self.folder_trusted(&cwd);
+                if !trusted && options.trust.is_none() {
+                    let code = folder_code(Path::new(&cwd));
+                    return Err(Refused::TrustNeeded { cwd, code });
+                }
+                if !trusted && options.trust == Some(Trust::Folder) {
+                    self.state.borrow_mut().trusted.add(&cwd).map_err(|error| Refused::Said(error.to_string()))?;
+                }
+                !trusted && options.trust == Some(Trust::Restricted)
+            }
+        };
         let provider = self.start_provider(&options, &started, restricted);
         // without Claude Code only an agent can run a session
         if self.deps.spawn_process().is_none() && provider.is_none() && started.provider.is_none() {

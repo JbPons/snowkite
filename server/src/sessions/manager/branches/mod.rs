@@ -3,6 +3,7 @@
 //! emptied in `leftovers`. The git side is git/worktrees/.
 
 mod chosen;
+mod guests;
 mod leftovers;
 mod merge;
 mod put_away;
@@ -17,6 +18,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use guests::Held;
 pub(in crate::sessions::manager) use queue::Line;
 pub(in crate::sessions::manager) use setup::Setup;
 
@@ -55,7 +57,16 @@ fn is_busy(info: &SessionInfo) -> bool {
     matches!(info.state, SessionState::Starting | SessionState::Work | SessionState::Perm) || info.background.is_some()
 }
 
-fn check_free(session: &Session) -> Result<(), String> {
+impl SessionManager {
+    /// Nothing is under way on the session's branch: it may be merged or put away.
+    fn check_free(&self, session: &Session) -> Result<(), String> {
+        check_own_free(session)?;
+        let busy = session.snapshot().worktree.and_then(|worktree| self.busy_guest(&worktree.root));
+        busy.map_or(Ok(()), |name| Err((st().worktree.wait_turn)(&name)))
+    }
+}
+
+fn check_own_free(session: &Session) -> Result<(), String> {
     let info = session.snapshot();
     if matches!(info.worktree.as_ref().and_then(|worktree| worktree.merge.as_ref()), Some(MergeState::Queued { .. })) {
         return Err((st().worktree.queued)(&info.name));
@@ -359,6 +370,18 @@ impl SessionManager {
         if Path::new(&worktree.root).exists() || session.alive() || session.is_preparing() {
             return false;
         }
+        // a stop in the middle of a landing of the queue: the folder goes only once the base has moved
+        let landed = matches!(worktree.merge, Some(MergeState::Queued { stage: QueueStage::Landing, .. }));
+        let news = if landed {
+            OfficeEvent::Branch { what: BranchNews::Merged, branch: worktree.branch.clone(), base: worktree.base.clone(), behind: None }
+        } else {
+            OfficeEvent::Note { text: (st().worktree.folder_gone)(&worktree.branch, &last_name(&worktree.home)) }
+        };
+        // the guests first: a stop in between finds the session still there to send the others
+        let guests = self.guests(&worktree.root);
+        let _held = Held::new(&guests);
+        self.stop_guests(&guests).await;
+        self.send_home(&guests, &worktree.home, &news).await;
         self.move_transcripts(&info, &info.cwd, &worktree.home).await;
         // looked at twice at once (the end of a turn and the page), or switched off meanwhile
         if !self.holds(session) || session.snapshot().worktree.is_none_or(|now| now.root != worktree.root) {
@@ -367,13 +390,10 @@ impl SessionManager {
         if session.relocate(&worktree.home, None).is_err() {
             return false;
         }
-        // a stop in the middle of a landing of the queue: the folder goes only once the base has moved
-        session.announce(match worktree.merge {
-            Some(MergeState::Queued { stage: QueueStage::Landing, .. }) => {
-                OfficeEvent::Branch { what: BranchNews::Merged, branch: worktree.branch.clone(), base: worktree.base.clone(), behind: None }
-            }
-            _ => OfficeEvent::Note { text: (st().worktree.folder_gone)(&worktree.branch, &last_name(&worktree.home)) },
-        });
+        session.announce(news);
+        if landed {
+            self.tell_merged(&info.id, None, None);
+        }
         true
     }
 
@@ -387,7 +407,7 @@ impl SessionManager {
     pub(crate) fn turn_ended_on_branch(&self, id: &str, how: TurnEnd) {
         let Some(session) = self.get(id) else { return };
         // a session with no branch may have freed a queue too
-        let Some(worktree) = session.snapshot().worktree else { return self.wake_queues() };
+        let Some(worktree) = session.snapshot().worktree else { return self.queue_turn_ended(&session, how) };
         if let Some(MergeState::Asked { retried, then_off }) = worktree.merge {
             if how == TurnEnd::Done {
                 self.complete_merge(session, worktree, retried, then_off);

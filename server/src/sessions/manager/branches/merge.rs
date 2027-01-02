@@ -6,7 +6,7 @@ use std::rc::Rc;
 use shared::types::{BranchNews, MergeProblem, MergeState, Num, OfficeEvent, WorktreeInfo};
 use tokio::task::spawn_local;
 
-use super::check_free;
+use super::Held;
 use crate::git::worktrees::rebase::put_back_left;
 use crate::git::worktrees::starts::BaseRefs;
 use crate::git::worktrees::{Landing, branch_status, land_branch};
@@ -24,12 +24,12 @@ impl SessionManager {
     /// (`complete_merge`). `then_off`: switched off once merged.
     pub async fn merge_branch(&self, id: &str, then_off: bool) -> Result<(), String> {
         let (session, worktree) = self.isolated(id)?;
-        check_free(&session)?;
+        self.check_free(&session)?;
         put_back_left(Path::new(&worktree.root), &worktree.branch).await.map_err(|error| error.0)?;
         let status = branch_status(&PathBuf::from(&worktree.root), &worktree.base).await.map_err(|error| error.0)?;
         let (tip, bases) = BaseRefs::of(Path::new(&worktree.root), &worktree.base).await.named();
         // read again: another click (another tab) may have asked meanwhile
-        check_free(&session)?;
+        self.check_free(&session)?;
         let now = session.snapshot().worktree.filter(|now| now.root == worktree.root).ok_or_else(|| st().worktree.not_isolated.to_owned())?;
         if status.ahead.0 == 0.0 && status.dirty.0 == 0.0 {
             if then_off {
@@ -60,9 +60,17 @@ impl SessionManager {
         if session.is_preparing() {
             return;
         }
+        // another agent went back to work in the folder: nothing lands under its feet
+        if let Some(name) = self.busy_guest(&worktree.root) {
+            return self.merge_failed(&session, worktree, MergeProblem::Git { text: (st().worktree.wait_turn)(&name) }, then_off);
+        }
         session.hold();
+        let held = Held::new(&self.guests(&worktree.root));
         let manager = self.rc();
-        spawn_local(async move { manager.land(session, worktree, retried, then_off).await });
+        spawn_local(async move {
+            manager.land(session, worktree, retried, then_off).await;
+            drop(held);
+        });
     }
 
     async fn land(&self, session: Rc<Session>, worktree: WorktreeInfo, retried: bool, then_off: bool) {
@@ -128,7 +136,7 @@ impl SessionManager {
     /// Asks an isolated session to push its branch and open a pull request into its base.
     pub fn pull_request(&self, id: &str) -> Result<(), String> {
         let (session, worktree) = self.isolated(id)?;
-        check_free(&session)?;
+        self.check_free(&session)?;
         let prompt = (st().prompt.pull_request)(PullRequest { branch: &worktree.branch, base: &worktree.base, main_root: &worktree.main_root });
         session.instruct(&prompt, &(st().worktree.pr_bubble)(&worktree.base))
     }

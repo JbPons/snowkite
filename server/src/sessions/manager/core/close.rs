@@ -35,6 +35,10 @@ impl SessionManager {
             secrets.let_go(id);
         }
         let worktree = session.snapshot().worktree;
+        if worktree.is_none() {
+            // a guest switched off at its work: as closed
+            self.leave_if_working(&session);
+        }
         if worktree.is_some() && branch == Some(ForgetBranch::Merge) {
             return self.merge_branch(id, true).boxed_local().await;
         }

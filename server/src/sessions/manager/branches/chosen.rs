@@ -25,8 +25,8 @@ pub(super) enum Script {
 }
 
 /// How the project's check went on a branch. `NotRun`: nothing ran, which must never read as green.
-pub(super) enum Checked {
-    Green,
+pub(super) enum CheckEnd {
+    Green { command: String },
     Red { command: String, code: Num, output: String },
     NoStart { code: Num, output: String },
     TimedOut { minutes: Num, output: String },
@@ -152,28 +152,28 @@ impl SessionManager {
     }
 
     /// The project's check in a worktree, with no key given.
-    pub(super) async fn run_check(&self, main_root: &Path, root: &Path, branch: &str, stop: watch::Receiver<bool>) -> Checked {
+    pub(super) async fn run_check(&self, main_root: &Path, root: &Path, branch: &str, stop: watch::Receiver<bool>) -> CheckEnd {
         let (command, may) = self.project_script(Script::Check, main_root);
         let minutes = self.project_settings(main_root).1.check_minutes.map_or(CHECK_MINUTES, |minutes| minutes.0);
         let limit = Duration::try_from_secs_f64(minutes * 60.0).unwrap_or_default();
-        let Some(result) = self.script_in(&command, may, main_root, root, branch, Some(stop), limit).await else { return Checked::NotRun };
+        let Some(result) = self.script_in(&command, may, main_root, root, branch, Some(stop), limit).await else { return CheckEnd::NotRun };
         let output = clean(&result.output, &[]);
         if result.timed_out {
-            return Checked::TimedOut { minutes: Num(minutes), output };
+            return CheckEnd::TimedOut { minutes: Num(minutes), output };
         }
         if result.stopped {
-            return Checked::Stopped;
+            return CheckEnd::Stopped;
         }
         match result.code {
-            Some(0) => Checked::Green,
+            Some(0) => CheckEnd::Green { command },
             // the shell found no such command, or could not run it (9009: Windows' "not found")
-            Some(code @ (126 | 127 | 9009)) => Checked::NoStart { code: Num(f64::from(code)), output },
+            Some(code @ (126 | 127 | 9009)) => CheckEnd::NoStart { code: Num(f64::from(code)), output },
             code => {
                 let code = code.unwrap_or(-1);
                 if self.deps.run_shell().is_some_and(|shell| shell.not_found(&command, root, code)) {
-                    return Checked::NoStart { code: Num(9009.0), output };
+                    return CheckEnd::NoStart { code: Num(9009.0), output };
                 }
-                Checked::Red { command, code: Num(f64::from(code)), output }
+                CheckEnd::Red { command, code: Num(f64::from(code)), output }
             }
         }
     }

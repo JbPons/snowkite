@@ -24,8 +24,8 @@ use std::rc::{Rc, Weak};
 use crate::tools::catalog::NamedTool;
 use futures_util::future::{LocalBoxFuture, Shared};
 use shared::types::{
-    AccountsBrowser, AddedAgent, AgentTurn, Aside, AttentionKind, ClaudeSettings, FolderCode, GitPending, GitRemote, LimitQuestion, ModelChoice, Quota, Record, Relay, SavedTag,
-    SentFile, ServerMessage, SessionInfo, SlashCommand, SpawnedPolicy, TeamTag, TriggerRestrict, TriggerTag, WorkerCli,
+    AccountsBrowser, AddedAgent, AgentTurn, Aside, AttentionKind, ClaudeSettings, FolderCode, GitPending, GitRemote, LimitQuestion, MergeProblem, ModelChoice, Quota, Record,
+    Relay, SavedTag, SentFile, ServerMessage, SessionInfo, SlashCommand, SpawnedPolicy, TeamTag, TriggerRestrict, TriggerTag, WorkerCli,
 };
 use tokio::task::AbortHandle;
 
@@ -127,6 +127,17 @@ impl Default for WorktreeChoices {
     }
 }
 
+/// What was checked of a branch the merge queue landed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked {
+    /// None, like `ms`, when a stop cut the landing: they are no longer known
+    pub command: Option<String>,
+    /// how long the check ran
+    pub ms: Option<f64>,
+    /// epoch ms
+    pub at: f64,
+}
+
 /// What the list is given (`SessionManagerDeps`). A method with a default answers as a server that has nothing of the
 /// kind.
 pub trait ManagerDeps {
@@ -157,6 +168,14 @@ pub trait ManagerDeps {
         Vec::new()
     }
     fn on_run_capped(&self, _run: &str) {}
+    /// whether a pipeline run still has something under way, its sessions at rest or not: the merge queue waits for it
+    fn run_at_work(&self, _run_id: &str) -> bool {
+        false
+    }
+    /// the merge queue landed this session's branch
+    fn on_merged(&self, _session_id: &str, _checked: Checked) {}
+    /// the merge queue gave this session's branch back to the user
+    fn on_queue_stopped(&self, _session_id: &str, _problem: &MergeProblem) {}
     /// whether what a stop or a crash (`crashed`) cut goes on by itself: the user wants it, and nothing of before still runs
     fn resumes_work(&self, _crashed: bool) -> bool {
         false

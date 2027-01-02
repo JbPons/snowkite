@@ -4,6 +4,7 @@
 mod cases;
 mod chosen;
 mod desktop;
+mod guests;
 mod leftovers;
 mod local_files;
 mod queue;
@@ -12,6 +13,7 @@ mod session;
 mod starts;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -19,7 +21,7 @@ use std::time::Duration;
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
-use shared::types::{AttentionKind, GitRemote, OfficeEvent, OwnMessage, ServerMessage, SessionInfo, WorktreeInfo};
+use shared::types::{AttentionKind, GitRemote, MergeProblem, OfficeEvent, OwnMessage, ServerMessage, SessionInfo, WorktreeInfo};
 use tempfile::TempDir;
 
 use crate::base::config::{Config, load_config};
@@ -27,7 +29,7 @@ use crate::base::environment::Environment;
 use crate::claude::process::{ProcessFactory, ProcessHandle, ProcessHandlers};
 use crate::git::worktrees::starts::PullStart;
 use crate::scripts::shell::{Shell, ShellRunner};
-use crate::sessions::manager::{ManagerDeps, SessionManager, Started, WorktreeChoices};
+use crate::sessions::manager::{Checked, ManagerDeps, SessionManager, Started, WorktreeChoices};
 pub(super) use crate::sessions::session::core::tests::local;
 use crate::sessions::session::core::tests::{Fake, FakeProcess, init, result};
 
@@ -50,6 +52,10 @@ pub(super) struct Deps {
     pub pull: RefCell<Option<PullStart>>,
     pub linked: RefCell<Vec<String>>,
     pub attentions: RefCell<Vec<AttentionKind>>,
+    /// the pipeline runs with something under way
+    pub at_work: RefCell<HashSet<String>>,
+    pub landed: RefCell<Vec<(String, Checked)>>,
+    pub given_back: RefCell<Vec<(String, MergeProblem)>>,
 }
 
 impl ManagerDeps for Deps {
@@ -91,6 +97,15 @@ impl ManagerDeps for Deps {
     }
     fn on_attention(&self, kind: AttentionKind, _session: &SessionInfo) {
         self.attentions.borrow_mut().push(kind);
+    }
+    fn run_at_work(&self, run_id: &str) -> bool {
+        self.at_work.borrow().contains(run_id)
+    }
+    fn on_merged(&self, session_id: &str, checked: Checked) {
+        self.landed.borrow_mut().push((session_id.to_owned(), checked));
+    }
+    fn on_queue_stopped(&self, session_id: &str, problem: &MergeProblem) {
+        self.given_back.borrow_mut().push((session_id.to_owned(), problem.clone()));
     }
     fn run_shell(&self) -> Option<Rc<dyn ShellRunner>> {
         let env = [("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/sh")].map(|(name, value)| (name.to_owned(), value.to_owned()));
@@ -193,6 +208,9 @@ impl World {
             pull: RefCell::default(),
             linked: RefCell::default(),
             attentions: RefCell::default(),
+            at_work: RefCell::default(),
+            landed: RefCell::default(),
+            given_back: RefCell::default(),
         });
         let manager = SessionManager::new(deps.clone());
         manager.init().await.expect("the list is read");

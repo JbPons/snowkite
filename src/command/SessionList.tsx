@@ -401,11 +401,13 @@ export function SessionList() {
       <FirstSteps />
       {menu && (menuSession || menuGroup || target?.kind === 'list') && (
         <ContextMenu key={menu.id} menu={menu} label={menuSession ? displayName(menuSession) : menuGroup?.label ?? words.title} onClose={closeMenu}>
+          {menuSession && ready.size > 1 && ready.has(menuSession.id) && !ticked?.includes(menuSession.id) && (
+            <button type="button" role="menuitem" onClick={() => { closeMenu(); tick(menuSession.id, true); }}><MergeIcon />{t.branches.card.queue.tick.menu}</button>
+          )}
           {menuSession && (
             <SessionMenuItems
               inList session={menuSession} close={closeMenu} onRename={menuSession.team ? undefined : () => setRenaming(menuSession.id)}
               onLeave={menuSession.team ? undefined : (leaving) => leave(menuSession, leaving)}
-              onSelectMerge={ready.size > 1 && ready.has(menuSession.id) && !ticked?.includes(menuSession.id) ? () => tick(menuSession.id, true) : undefined}
             />
           )}
           {menuRun && <RunMenuItems run={menuRun} close={closeMenu} onRename={() => setRenaming(menuRun.id)} onOff={putRunAway} onSwitchOff={switchOff} />}

@@ -10,14 +10,14 @@ use snowkite_core::rules::session_names::display_name;
 use snowkite_core::state::list::labels::{self, state_label};
 use snowkite_core::state::list::list_groups::Need;
 use snowkite_core::state::list::queue::{attention_kind, is_working};
-use snowkite_core::state::list::session_line::{LineTone, SessionLine, session_line};
+use snowkite_core::state::list::session_line::{LineTone, MergeLine, MergeTile, SessionLine, merge_line, session_line};
 use snowkite_core::state::list::status::{Status, session_status};
 use snowkite_core::words::t;
 
 use super::lines::{Kind, Line, hides, section_sorts, sections};
 use super::menus::sort_label;
 use super::{Carried, agents_shown, face_of_run, file, fold, naming, open, open_run, part_key, send_sections, session, sort};
-use super::{answers, card};
+use super::{answers, card, ticks};
 use crate::Snowkite;
 use crate::icons;
 use crate::kit::shown::scrolling_name;
@@ -26,7 +26,9 @@ use crate::screens::branches;
 use crate::screens::menus::context_menu;
 use crate::screens::rail::saved_tags;
 use crate::screens::sessions::naming::Named;
-use crate::screens::shared::marks::{cache_dot, can_set, machine_mark, machine_offline, machine_text, pull_request_brief, session_title, status_tile, suggested_chip, tag_chips};
+use crate::screens::shared::marks::{
+    cache_dot, can, can_set, machine_mark, machine_offline, machine_text, pull_request_brief, session_title, status_tile, suggested_chip, tag_chips,
+};
 use crate::screens::window::session::last_there;
 use crate::theme::{Theme, sizes};
 
@@ -471,17 +473,37 @@ fn session_row(app: &Snowkite, line: &Line, session: &Session, pinned: bool, fit
     let cache = cache_dot(&format!("{key}-cache"), session, app.sessions.now, store.preferences(), theme);
     let status = session_status(session, seen);
     let line_said = session_line(session, seen);
+    let merge = merge_of(app, session);
+    // its tile says it too, unless the row has a state of its own to keep (paused, compacting…)
+    let told = merge.as_ref().filter(|_| matches!(status, None | Some(Status::Working | Status::Finished))).map(|merge| merge.tile);
     let answers = answers::of_session(app, session);
     let (second, second_said) = match machine_offline(&format!("{key}-offline"), session, store, theme, away(app)) {
         Some(offline) => {
             (Some(offline.h(19.0).items_center()), session.machine.as_deref().and_then(|id| store.machine(id)).map(|machine| machine_text(&machine.listed, away(app))))
         }
         None if line_said.tone == LineTone::Asks => (Some(asks(key, &line_said, None, answers::reads_whole(&answers), theme)), Some(heard(&line_said, None))),
-        None if !tags.is_empty() || suggested.is_some() => (Some(tags_line(key, tags, suggested, app)), Some(heard(&line_said, None))),
-        None => (None, Some(heard(&line_said, None))),
+        None => {
+            let chips = (!tags.is_empty() || suggested.is_some()).then(|| tags_line(key, tags, suggested, app));
+            let second = match &merge {
+                Some(merge) => {
+                    let ink = if merge.ready { c.reply } else { c.text_muted };
+                    let said = text(merge.text.clone()).key(format!("{key}-merge")).font(SPAN).color(ink).nowrap().shrink_by(0.0);
+                    let line = row().key(format!("{key}-merge-line")).w_full().h(18.0).gap(10.0).items_center().child(said);
+                    Some(line.children(chips.map(|chips| chips.shrink().min_w(0.0))))
+                }
+                None => chips,
+            };
+            (second, Some(merge.as_ref().map_or_else(|| heard(&line_said, None), |merge| merge.text.clone())))
+        }
     };
     let first = first_line(title, marks, (!hides(app, "time")).then(|| time(since.clone(), status, theme)), cache);
-    let mark = status_tile(&format!("{key}-pin"), status, state, theme);
+    let mark = match told {
+        Some(MergeTile::Waiting) => clock_tile(key, state, theme),
+        Some(MergeTile::Done) => status_tile(&format!("{key}-pin"), Some(Status::Finished), state, theme),
+        Some(MergeTile::Working) => status_tile(&format!("{key}-pin"), Some(Status::Working), state, theme),
+        None => status_tile(&format!("{key}-pin"), status, state, theme),
+    };
+    let tick = (app.sessions.ticks.picking.is_some() && ticks::can_tick(app, session)).then(|| tick_box(app, session, name));
     let buttons = (!answers.is_empty()).then(|| answers::drawn(app, key, &answers, |button, part| ringed_part(button, app, key, part)));
     let helpers = (agents_shown(app) && !agents.is_empty()).then(|| agents_drawn(app, line, session, answers.len() + 1));
     // with nothing under the name, they take that place
@@ -489,6 +511,11 @@ fn session_row(app: &Snowkite, line: &Line, session: &Session, pinned: bool, fit
     let mark = if beside.is_some() { mark.mt(3.0) } else { mark };
     let goes_on = line_said.tone == LineTone::Asks || beside.is_some();
     let item = item(if gone { mark.opacity(0.5) } else { mark }, goes_on, [Some(first), second, buttons, beside].into_iter().flatten());
+    // the box takes its place at the end of the line, as on the page
+    let item = match tick {
+        Some(tick) => item.child(tick),
+        None => item,
+    };
     let card = ringed(ground(col().w_full().radius(sizes::RADIUS_MD).child(item).children(below), app, key, active(app, &session.id)), app, key, 0, 2.0);
     let id = session.id.clone();
     let area = alive(col().px(8.0).child(card), key, &session.id, move |app, alone, tx| super::pressed(app, &id, alone, tx));
@@ -502,6 +529,32 @@ fn session_row(app: &Snowkite, line: &Line, session: &Session, pinned: bool, fit
     said.extend(second_said);
     said.push(since);
     (true, area.label(label).description(said.join(", ")).checked(shown(app, &session.id)).focus_selected(false))
+}
+
+/// What the line says of its merge, when this window may merge and its computer answers.
+fn merge_of(app: &Snowkite, session: &Session) -> Option<MergeLine> {
+    if is_gone(app, session) || !can(&app.state.store, "branch", session.machine.as_deref()) {
+        return None;
+    }
+    let snoozed = app.state.desk.ui().branch_snoozes.get(&session.id).map(String::as_str);
+    merge_line(session, app.state.sessions(), snoozed, app.state.store.seen())
+}
+
+/// The tile of a session that waits for its turn to be merged.
+fn clock_tile(key: &str, label: &str, theme: &Theme) -> El {
+    let c = &theme.colors;
+    let side = sizes::HEIGHT_LARGE;
+    let tile = el().key(format!("{key}-pin")).size(side, side).shrink_by(0.0).center().radius(sizes::RADIUS_MD).role("img").label(label.to_owned()).help(label.to_owned());
+    tile.fill(c.tint_1).border(1.0, c.tint_2).child(icons::sized(icons::timer(), sizes::ICON_MD).color(c.text_muted))
+}
+
+fn tick_box(app: &Snowkite, session: &Session, name: &str) -> El {
+    let on = ticks::ticked(app, &session.id);
+    let id = session.id.clone();
+    let label = (t().branches.card.queue.tick.r#box)(name);
+    let place =
+        row().key(format!("list-tick-{id}")).size(24.0, 24.0).shrink_by(0.0).center().self_center().cursor(Cursor::Pointer).child(crate::kit::tick(on, false, &app.look.theme));
+    place.role("checkbox").label(label).checked(on).focusable(false).on_press(move |app: &mut Snowkite, _: &mut Tx| ticks::toggle(app, &id))
 }
 
 fn agents_drawn(app: &Snowkite, line: &Line, session: &Session, part: usize) -> El {

@@ -4,7 +4,7 @@
 use rune::{Color, Cx, El, LiveRegion, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, text};
 use snowkite_core::help::format::folder_name;
 use snowkite_core::protocol::{BranchAction, BranchNews, BranchStatus, ClientMessage, MergeProblem, Session, WorktreeInfo};
-use snowkite_core::state::list::worktrees::{BranchCard, branch_card, branch_signature, queue_stage, shown_files};
+use snowkite_core::state::list::worktrees::{BranchCard, branch_card, branch_signature, queue_of, queue_stage, shown_files};
 use snowkite_core::state::thread::Kind;
 use snowkite_core::words::t;
 
@@ -138,7 +138,7 @@ fn count(words: String, theme: &Theme) -> El {
     rich(words, spans).font(sizes::SMALL).color(theme.colors.text_muted)
 }
 
-fn facts(worktree: &WorktreeInfo, status: &BranchStatus, theme: &Theme) -> El {
+fn facts(worktree: &WorktreeInfo, status: &BranchStatus, ahead: Option<El>, theme: &Theme) -> El {
     let words = &t().branches.card;
     let pending = if status.dirty > 0 { (words.dirty)(status.dirty as f64) } else { words.clean.to_owned() };
     row()
@@ -149,6 +149,7 @@ fn facts(worktree: &WorktreeInfo, status: &BranchStatus, theme: &Theme) -> El {
         .child(written(&worktree.branch, sizes::TEXT_XS, theme))
         .children((status.ahead > 0).then(|| count((words.commits)(status.ahead as f64), theme)))
         .child(count((words.files)(status.files as f64), theme))
+        .children(ahead)
         .child(text(pending).font(sizes::SMALL).color(theme.colors.text_muted))
 }
 
@@ -240,7 +241,9 @@ pub(super) fn view(app: &Snowkite, id: &str) -> Option<El> {
             if worktree.can_pr == Some(true) {
                 buttons.push(button(id, BranchAction::Pr, words.pull_request, pending).icon(icons::pull_request()).help((words.pull_request_title)(&worktree.base)));
             }
-            frame(format!("branch-{id}"), icons::merge(), c.reply, (words.ready)(&worktree.base), theme).child(facts(worktree, status, theme))
+            let ahead = queue_of(app.state.sessions(), session).len();
+            let ahead = (ahead > 0).then(|| count((words.queue.ahead)(ahead as f64), theme));
+            frame(format!("branch-{id}"), icons::merge(), c.reply, (words.ready)(&worktree.base), theme).child(facts(worktree, status, ahead, theme))
         }
     };
     let view = view.live_region(LiveRegion::Polite);

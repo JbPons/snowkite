@@ -32,6 +32,8 @@ enum Step {
 /// The session whose project is asked for its check command.
 pub(super) struct Asking {
     session: String,
+    /// the ticked sessions of this project, all queued once it has its check
+    group: Vec<String>,
     window: Option<String>,
     command: TextEdit,
     step: Step,
@@ -98,11 +100,26 @@ pub(super) fn ask(app: &mut Snowkite, id: &str, tx: &mut Tx) {
     let Some(worktree) = &of.worktree else { return };
     let kept = app.state.store.preferences().and_then(|preferences| preferences.project_scripts.as_ref()?.get(&worktree.main_root)?.check.clone());
     let reads = of.machine.is_none() && can(&app.state.store, "projectCommands", None);
-    app.branches.asking = Some(Asking { session: id.to_owned(), window: tx.window_key().map(str::to_owned), command: TextEdit::new(kept.unwrap_or_default()), step: Step::Typing });
+    app.branches.asking =
+        Some(Asking { session: id.to_owned(), group: vec![], window: tx.window_key().map(str::to_owned), command: TextEdit::new(kept.unwrap_or_default()), step: Step::Typing });
     if reads {
         let (_, effects) = app.state.edit(|State { workspace, store, .. }, effects| workspace.tabs.ask_commands(id, store, effects));
         app.apply(effects, tx);
     }
+}
+
+/// The same for the sessions ticked in the list, all of one project.
+pub(crate) fn ask_group(app: &mut Snowkite, group: Vec<String>, tx: &mut Tx) {
+    let Some(first) = group.first().cloned() else { return };
+    ask(app, &first, tx);
+    if let Some(asking) = &mut app.branches.asking {
+        asking.group = group;
+    }
+}
+
+/// Whether the question is up.
+pub(crate) fn asking(app: &Snowkite) -> bool {
+    app.branches.asking.is_some()
 }
 
 fn close(app: &mut Snowkite, _: &mut Tx) {
@@ -143,8 +160,12 @@ pub(super) fn follow(app: &mut Snowkite, tx: &mut Tx) {
             asking.step = Step::Late;
         }
     } else if ready {
-        close(app, tx);
-        card::act(app, &id, BranchAction::Queue, tx);
+        let group = app.branches.asking.take().map(|asking| asking.group).unwrap_or_default();
+        if group.is_empty() {
+            card::act(app, &id, BranchAction::Queue, tx);
+        } else {
+            crate::screens::sessions::queue_ticked(app, group, tx);
+        }
     }
 }
 

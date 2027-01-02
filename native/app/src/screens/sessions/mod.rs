@@ -12,9 +12,11 @@ mod menus;
 mod naming;
 mod rows;
 mod runs;
+mod ticks;
 mod view;
 
 pub(crate) use runs::face as run_face;
+pub(crate) use ticks::{escape, queue as queue_ticked};
 
 #[cfg(test)]
 mod tests;
@@ -103,6 +105,7 @@ pub struct Sessions {
     carried: Option<Carried>,
     /// the group under what is carried
     over: Option<String>,
+    ticks: ticks::Ticks,
     unfolded: HashSet<String>,
     naming: Naming,
     leaving: Option<(String, Leaving)>,
@@ -287,11 +290,22 @@ fn key(app: &mut Snowkite, event: &KeyEvent, tx: &mut Tx) -> bool {
             app.sessions.part = (app.sessions.part + 1).min(most);
         }
         Key::Enter => press(app, shifted, tx),
+        // picking sessions to merge: Space ticks the line, Enter still opens it
+        Key::Text(text) if text == " " && app.sessions.part == 0 && tick_cursor(app) => {}
         Key::Text(text) if text == " " => press(app, false, tx),
         _ => return false,
     }
     app.sessions.keys = true;
     true
+}
+
+fn tick_cursor(app: &mut Snowkite) -> bool {
+    let Some(Kind::Row { session: id, run: None, .. }) = app.sessions.cursor.as_deref().and_then(|cursor| app.sessions.line(cursor)).map(|line| &line.kind) else { return false };
+    let tickable = app.sessions.ticks.picking.is_some() && session(app, id).is_some_and(|of| ticks::can_tick(app, of));
+    if tickable {
+        ticks::toggle(app, &id.clone());
+    }
+    tickable
 }
 
 /// Those that keep their place: the one left too for the time of a double click, the list would move between the two.
@@ -640,7 +654,7 @@ impl Place for Sessions {
                 changed = true;
             }
         }
-        changed | follow_naming(app, tx) | card::poll(app, clock, tx)
+        changed | ticks::follow(app, tx) | follow_naming(app, tx) | card::poll(app, clock, tx)
     }
 }
 

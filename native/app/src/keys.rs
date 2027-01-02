@@ -341,6 +341,10 @@ fn escape(app: &mut Snowkite, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if crate::screens::sessions::escape(app) {
+        return true;
+    }
+    let ui = app.state.desk.ui();
     if ui.launcher_open {
         app.act(tx, |desk| desk.close_launcher());
         return true;

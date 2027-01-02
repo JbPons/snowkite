@@ -27,6 +27,12 @@ In the launcher, the button beside the folder says where the session works. **On
 
 The project's setup script (**Settings > Worktrees**) runs while the session already works. An icon turns on its branch, at the top of the session, until the end, and the thread says how it went.
 
+## Merging several sessions
+
+A session with its own branch and something to merge says **Ready to merge** under its name in the list. In the queue, it says where it stands: its tests are running, it is next, or its place in line.
+
+When at least two are ready, **Select to merge** in the menu of one ticks it and shows a box on each of the others. Tick the ones you want, then **Merge the 3** at the foot of the list: they join the queue in the order of the list. A project with no check command asks for it once. **Cancel** or Escape unticks everything. A session that stops being ready loses its tick, and one in a folded section or on a computer that is offline is left out.
+
 ## Interrupt, Rest, Switch off
 
 The session menu offers three ways to stop.

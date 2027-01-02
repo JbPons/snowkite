@@ -27,6 +27,12 @@ Dans le lanceur, le bouton à côté du dossier dit où la session travaille. **
 
 Le script de création du projet (**Réglages > Worktrees**) tourne pendant que la session travaille déjà. Une icône tourne sur sa branche, en haut de la session, jusqu'à la fin, et le fil dit comment il a fini.
 
+## Fusionner plusieurs sessions
+
+Une session qui a sa propre branche et quelque chose à fusionner dit **Prête à fusionner** sous son nom dans la liste. Dans la file, elle dit où elle en est : ses tests tournent, elle est la prochaine, ou son rang.
+
+Quand au moins deux sont prêtes, **Sélectionner pour fusionner** dans le menu de l'une la coche et montre une case sur chacune des autres. Coche celles que tu veux, puis **Fusionner les 3** au pied de la liste : elles prennent place dans la file dans l'ordre de la liste. Un projet sans commande de vérification la demande une fois. **Annuler** ou Échap décoche tout. Une session qui n'est plus prête perd sa coche, et celle d'une section repliée ou d'un ordinateur hors ligne est laissée de côté.
+
 ## Interrompre, Repos, Éteindre
 
 Le menu de la session propose trois façons d'arrêter.

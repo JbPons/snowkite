@@ -925,3 +925,86 @@ fn what_comes_first_is_seen_from_the_top_of_the_list_and_moves_nothing_further_d
     let after = top(&served, "15").expect("still in sight");
     assert!((before - after).abs() < 1.0, "what is read does not move: {before}, {after}");
 }
+
+/// Sessions on branches of one project, each ready to merge.
+fn branches(ids: &[&str], check: bool) -> Vec<Value> {
+    let status = json!({ "ahead": 1, "behind": 0, "files": 1, "dirty": 0, "head": "abc" });
+    let one = |(at, id): (usize, &&str)| {
+        let worktree = json!({ "branch": format!("os/{id}"), "base": "main", "root": format!("/w/{id}"), "mainRoot": "/m", "home": "/m", "status": status, "canCheck": check });
+        session(id, 300 - at as u64, json!({ "worktree": worktree }))
+    };
+    ids.iter().enumerate().map(one).collect()
+}
+
+/// The server's answer: this session has its place.
+fn takes(served: &mut Served, id: &str, sessions: &[Value], at: u32) {
+    let mut now = sessions.iter().find(|session| session["id"] == id).expect("a session").clone();
+    now["worktree"]["merge"] = json!({ "step": "queued", "stage": "waiting", "at": at });
+    served.told(&json!({ "t": "session", "session": now }));
+}
+
+fn queued(asked: &[Value]) -> Vec<&str> {
+    asked.iter().filter(|message| message["action"] == "queue").filter_map(|message| message["sessionId"].as_str()).collect()
+}
+
+/// Ticks the first session from its menu, then the next ones with Space.
+fn tick(served: &mut Served, more: usize) {
+    served.pick(&[t().branches.card.queue.tick.menu]);
+    for _ in 0..more {
+        served.press(Key::Down);
+        served.press(Key::Text(" ".into()));
+    }
+    served.settle();
+}
+
+#[test]
+fn ticked_sessions_are_queued_one_after_the_other_in_the_order_of_the_list() {
+    let all = branches(&["a", "b", "c", "d"], true);
+    let mut served = Served::new(all.clone(), json!({}));
+    let words = &t().branches.card.queue;
+    assert!(served.tree().contains(words.row.ready));
+    tick(&mut served, 2);
+    assert!(served.tree().contains(&(words.tick.merge)(3.0)), "{}", served.tree());
+    served.window.rt.click("list-merge");
+    assert_eq!(queued(&served.asked()), ["a"], "the next one waits for the place of this one");
+    takes(&mut served, "a", &all, 1);
+    assert_eq!(queued(&served.asked()), ["b"]);
+    takes(&mut served, "b", &all, 2);
+    assert_eq!(queued(&served.asked()), ["c"]);
+    takes(&mut served, "c", &all, 3);
+    assert_eq!(queued(&served.asked()), Vec::<&str>::new(), "the fourth is left alone");
+    assert!(served.window.rt.presented("list-merge").is_none(), "nothing left ticked ends the picking");
+    assert!(served.tree().contains(words.row.next));
+}
+
+#[test]
+fn escape_ends_the_picking_and_a_session_no_longer_ready_loses_its_tick() {
+    let all = branches(&["a", "b", "c"], true);
+    let mut served = Served::new(all.clone(), json!({}));
+    let words = &t().branches.card.queue.tick;
+    tick(&mut served, 1);
+    assert!(served.tree().contains(&(words.merge)(2.0)));
+    let mut works = all[0].clone();
+    works["state"] = json!("work");
+    served.told(&json!({ "t": "session", "session": works }));
+    assert!(served.tree().contains(&(words.merge)(1.0)), "{}", served.tree());
+    served.press(Key::Escape);
+    served.settle();
+    assert!(served.window.rt.presented("list-merge").is_none());
+}
+
+#[test]
+fn a_project_with_no_check_command_is_asked_once_and_closing_keeps_the_ticks() {
+    let all = branches(&["a", "b"], false);
+    let mut served = Served::new(all, json!({}));
+    let words = &t().branches.card.queue;
+    tick(&mut served, 1);
+    served.window.rt.click("list-merge");
+    served.settle();
+    assert_eq!(queued(&served.asked()), Vec::<&str>::new());
+    assert!(served.tree().contains(words.ask.title), "{}", served.tree());
+    served.press(Key::Escape);
+    served.settle();
+    assert!(!served.tree().contains(words.ask.title));
+    assert!(served.tree().contains(&(words.tick.merge)(2.0)), "still ticked");
+}

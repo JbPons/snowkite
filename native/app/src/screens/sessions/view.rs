@@ -13,7 +13,7 @@ use snowkite_core::words::t;
 use super::card;
 use super::lines::Kind;
 use super::rows::{fit, guess, line, need_color, resting};
-use super::{REST, WIDTH, keep, list_menu, new_session, options_menu, part_key, rest_shown, sort, toggle_rest, width};
+use super::{REST, WIDTH, keep, list_menu, new_session, options_menu, part_key, rest_shown, sort, ticks, toggle_rest, width};
 use crate::Snowkite;
 use crate::icons;
 use crate::kit::frames::{ResizeHandle, empty, page_title, side_head};
@@ -96,7 +96,7 @@ pub fn view(app: &Snowkite, cx: &mut Cx<Snowkite>) -> El {
     // one stop of Tab, the list itself: above its first line the arrows go to the buttons of the head
     let mut nav = col().w_full().grow(1.0).min_h(0.0);
     nav = nav.role("navigation").label(words.title).focus_group().focus_group_axis(FocusGroupAxis::Vertical).focus_group_wrap(false).focus_group_active("list");
-    nav = nav.child(head(app)).child(lists);
+    nav = nav.child(head(app)).child(lists).children(ticks::foot(app));
     let nav = context_menu("list-nav", nav, list_menu);
     let page = col().w_full().h_full().min_h(0.0).radius(sizes::RADIUS_LG).clip_rounded(sizes::RADIUS_LG);
     let page = app.look.page(page, "list").child(nav).children(first_steps::view(app, cx));

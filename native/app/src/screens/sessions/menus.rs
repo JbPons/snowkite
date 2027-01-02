@@ -10,9 +10,9 @@ use snowkite_core::words::t;
 
 use super::lines::{hidden, hides, section_sorts, sections};
 use super::naming::{self, Named};
-use super::{actions, agents_shown, keep, new_section, new_session, new_session_in, rest_all, send_sections, session, sort};
+use super::{actions, agents_shown, keep, new_section, new_session, new_session_in, rest_all, send_sections, session, sort, ticks};
 use crate::screens::first_steps;
-use crate::screens::menus::{Item, MenuItems, list_menu_items};
+use crate::screens::menus::{Entry, Item, MenuItems, list_menu_items};
 use crate::screens::pipelines::room;
 use crate::screens::shared::marks::can_set;
 use crate::screens::shared::sure::{self, Ask};
@@ -20,7 +20,14 @@ use crate::{Snowkite, icons};
 
 /// Everything a session can be asked; for a run, what the whole of it can.
 pub fn session_menu(app: &Snowkite, id: &str) -> MenuItems {
-    session_menu_with(app, id, |_, _| ())
+    let mut menu = session_menu_with(app, id, |_, _| ());
+    // in the list only: that is where the boxes show
+    if ticks::offered(app, id) {
+        let id = id.to_owned();
+        let select = Item::new(t().branches.card.queue.tick.menu).key("select-merge").icon(icons::merge()).on_select(move |app: &mut Snowkite, _| ticks::toggle(app, &id));
+        menu.entries.insert(0, Entry::Item(Box::new(select)));
+    }
+    menu
 }
 
 /// The same, with what is done before its name is asked for in the list.

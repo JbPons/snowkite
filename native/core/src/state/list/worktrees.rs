@@ -2,7 +2,7 @@
 //! isolates a new one, the card at the end of an isolated session's thread, what switching it off asks, and the cleaning
 //! panel's rows.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use super::queue::is_working;
 use crate::protocol::SessionState::{Perm, Wait};
@@ -177,4 +177,131 @@ pub fn loss(lines: &[BranchLine], checked: &HashSet<String>) -> Loss {
         files: loss.files + line.row.dirty + line.row.local_files.len() as u64,
         unknown: loss.unknown || line.row.unread,
     })
+}
+
+/// The sessions that can be ticked to be merged together: their card says ready, on a computer that answers. Never a
+/// pipeline's.
+pub fn tickable<'a>(sessions: impl IntoIterator<Item = &'a Session>, snoozes: &BTreeMap<String, String>, away: impl Fn(&Session) -> bool) -> HashSet<String> {
+    let ready = |session: &&Session| matches!(branch_card(session, snoozes.get(&session.id).map(String::as_str)), Some(BranchCard::Ready(_)));
+    sessions.into_iter().filter(|session| session.team.is_none() && !away(session) && ready(session)).map(|session| session.id.clone()).collect()
+}
+
+/// The ticked rows of the list, in its order: one hidden in a folded section does not count.
+pub fn shown_ticks<'a>(rows: impl IntoIterator<Item = &'a str>, ticked: &[String]) -> Vec<String> {
+    rows.into_iter().filter(|row| ticked.iter().any(|id| id == row)).map(str::to_owned).collect()
+}
+
+/// Where a session stands on the way to its base: "ready", or its stage in the queue ("next" and "place" for one that
+/// waits), with its place there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing<'a> {
+    pub step: &'a str,
+    pub place: usize,
+}
+
+pub fn standing<'a>(session: &'a Session, sessions: &[Session], snoozed: Option<&str>) -> Option<Standing<'a>> {
+    let Some(stage) = queue_stage(session) else {
+        return matches!(branch_card(session, snoozed), Some(BranchCard::Ready(_))).then_some(Standing { step: "ready", place: 0 });
+    };
+    if stage != "waiting" {
+        return Some(Standing { step: stage, place: 0 });
+    }
+    let place = queue_of(sessions, session).into_iter().find(|(each, _)| each.id == session.id).map_or(1, |(_, place)| place);
+    Some(Standing { step: if place <= 2 { "next" } else { "place" }, place })
+}
+
+/// How several sessions are merged, in the order given: those whose project has a check command now, then the others,
+/// one group for each project to ask it of.
+pub fn merge_turns(sessions: &[&Session]) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut now = vec![];
+    let mut ask: Vec<(_, Vec<String>)> = vec![];
+    for session in sessions {
+        let worktree = session.worktree.as_ref();
+        if worktree.and_then(|worktree| worktree.can_check) == Some(true) {
+            now.push(session.id.clone());
+            continue;
+        }
+        let project = (&session.machine, worktree.map(|worktree| &worktree.main_root));
+        match ask.iter_mut().find(|(each, _)| *each == project) {
+            Some((_, group)) => group.push(session.id.clone()),
+            None => ask.push((project, vec![session.id.clone()])),
+        }
+    }
+    (now, ask.into_iter().map(|(_, group)| group).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn session(id: &str, more: &Value) -> Session {
+        let mut session = json!({ "id": id, "name": id, "state": "wait", "turns": 1, "lastSeq": 5, "subagents": [], "permissions": [] });
+        for (key, value) in more.as_object().expect("an object") {
+            session[key] = value.clone();
+        }
+        serde_json::from_value(session).expect("a session")
+    }
+
+    fn worktree(root: &str, merge: Option<Value>, can_check: bool) -> Value {
+        let status = json!({ "ahead": 1, "behind": 0, "files": 1, "dirty": 0, "head": "abc" });
+        let mut worktree = json!({ "branch": "os/pay", "base": "main", "root": "/w", "mainRoot": root, "home": root, "status": status, "canCheck": can_check });
+        if let Some(merge) = merge {
+            worktree["merge"] = merge;
+        }
+        json!({ "worktree": worktree })
+    }
+
+    fn ready(id: &str) -> Session {
+        session(id, &worktree("/m", None, false))
+    }
+
+    fn queued(id: &str, stage: &str, at: u32) -> Session {
+        session(id, &worktree("/m", Some(json!({ "step": "queued", "stage": stage, "at": at })), true))
+    }
+
+    fn with(mut session: Session, change: impl FnOnce(&mut Session)) -> Session {
+        change(&mut session);
+        session
+    }
+
+    #[test]
+    fn ticks_what_is_ready_and_here() {
+        let all = [
+            ready("a"),
+            with(ready("busy"), |each| each.state = crate::protocol::SessionState::Work),
+            ready("later"),
+            with(ready("far"), |each| each.machine = Some("gone".into())),
+            ready("b"),
+            session("plain", &json!({})),
+        ];
+        let later = branch_signature(all[2].worktree.as_ref().and_then(|worktree| worktree.status.as_ref()).expect("a status"));
+        let snoozes = BTreeMap::from([("later".to_owned(), later)]);
+        let found = tickable(&all, &snoozes, |each| each.machine.is_some());
+        assert_eq!(found, HashSet::from(["a".to_owned(), "b".to_owned()]));
+    }
+
+    #[test]
+    fn counts_the_ticks_in_the_order_of_the_list_without_the_hidden_ones() {
+        let ticked = ["c".to_owned(), "b".to_owned(), "a".to_owned()];
+        assert_eq!(shown_ticks(["b", "c", "folded"], &ticked), ["b", "c"]);
+    }
+
+    #[test]
+    fn says_where_a_session_stands_on_the_way_to_its_base() {
+        let all = [queued("first", "checking", 1), queued("second", "waiting", 2), queued("third", "waiting", 3), ready("free")];
+        let steps: Vec<(&str, usize)> = all.iter().filter_map(|each| standing(each, &all, None)).map(|found| (found.step, found.place)).collect();
+        assert_eq!(steps, [("checking", 0), ("next", 2), ("place", 3), ("ready", 0)]);
+        assert_eq!(standing(&session("plain", &json!({})), &all, None), None);
+    }
+
+    #[test]
+    fn asks_once_for_each_project_with_no_check_after_queueing_the_others() {
+        let at = |id: &str, root: &str, can_check| session(id, &worktree(root, None, can_check));
+        let all = [at("a", "/one", false), at("b", "/two", true), at("c", "/one", false), at("d", "/three", false)];
+        let (now, ask) = merge_turns(&all.iter().collect::<Vec<_>>());
+        assert_eq!(now, ["b"]);
+        assert_eq!(ask, [vec!["a", "c"], vec!["d"]]);
+    }
 }

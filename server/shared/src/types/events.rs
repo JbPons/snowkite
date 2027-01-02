@@ -385,6 +385,8 @@ pub struct ResultInfo {
     pub title: String,
     pub labels: Vec<String>,
     pub checks: Vec<ResultCheck>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchecked: Vec<String>,
 }
 
 words! {

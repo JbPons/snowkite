@@ -866,6 +866,12 @@ mod tests {
                 (&shown["k"], &shown["caption"], &shown["result"]["checks"][0]["status"], &shown["result"]["checks"][0]["label"]),
                 (&json!("files"), &json!("api"), &json!("passed"), &json!("Tests"))
             );
+            assert!(shown["result"].get("unchecked").is_none());
+            let mut with = card("api", "npm test");
+            with["unchecked"] = json!(["Windows: no machine here"]);
+            assert_eq!(show(&app, with).await, Ok(vec![CheckStatus::Passed]));
+            let log = app.sessions.manager.read_log("kept", 0.0).await.events;
+            assert_eq!(serde_json::to_value(&log.last().unwrap().ev).unwrap()["result"]["unchecked"], json!(["Windows: no machine here"]));
             // a new turn takes a new subject
             app.sessions.manager.session("kept").unwrap().on_event(serde_json::from_value(json!({ "k": "start", "who": "chef", "text": "go" })).unwrap());
             assert_eq!(show(&app, card("Screen", "npm test")).await, Ok(vec![CheckStatus::Passed]));

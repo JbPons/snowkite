@@ -1,5 +1,6 @@
 //! The merge queue: sessions' branches rebased, checked and landed one at a time. The check is a small script of the
 //! test's folder: it writes down the commit it ran on, waits while `hold` is there and is red where `red.txt` is.
+//! On Windows the check runs in cmd, which has no such script: the tests that need it are skipped there.
 
 use serde_json::{Value, json};
 use shared::types::{AttentionKind, CleanedBranch, Num, ProjectScripts};
@@ -128,7 +129,27 @@ async fn a_while() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
+/// `exit` is a word of cmd as of sh: this one runs on Windows too.
 #[tokio::test]
+async fn a_green_check_lands_and_a_red_one_sends_the_branch_back() {
+    local(async {
+        let mut project = project().await;
+        let green = project.done("Ada", 0, &[("one.ts", "1\n")]).await;
+        let red = project.done("Bob", 1, &[("two.ts", "2\n")]).await;
+        project.check_is("exit 0", None);
+        project.queue(&green).await;
+        project.server.merged(&green).await;
+        project.check_is("exit 1", None);
+        project.queue(&red).await;
+        project.asked(1, 2).await;
+        assert_eq!(project.main(), ["init", "change one.ts"]);
+        project.server.stop().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn five_sessions_land_in_order_and_only_the_two_that_fail_are_woken() {
     local(async {
         let project = project().await;
@@ -184,6 +205,7 @@ async fn five_sessions_land_in_order_and_only_the_two_that_fail_are_woken() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn pressed_while_the_agent_works_it_lands_after_the_turn() {
     local(async {
         let project = project().await;
@@ -219,6 +241,7 @@ async fn one_that_changed_nothing_leaves_the_queue_without_a_merge() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_background_task_left_running_is_waited_for() {
     local(async {
         let project = project().await;
@@ -236,6 +259,7 @@ async fn a_background_task_left_running_is_waited_for() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn work_not_in_one_commit_is_first_asked_of_the_session_then_counts_as_a_return() {
     local(async {
         let project = project().await;
@@ -263,6 +287,7 @@ async fn work_not_in_one_commit_is_first_asked_of_the_session_then_counts_as_a_r
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_base_moved_by_hand_during_the_check_is_checked_again() {
     local(async {
         let project = project().await;
@@ -283,6 +308,7 @@ async fn a_base_moved_by_hand_during_the_check_is_checked_again() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_branch_moved_by_hand_during_the_check_is_not_landed_unchecked() {
     local(async {
         let project = project().await;
@@ -321,6 +347,7 @@ async fn a_check_that_leaves_files_behind_sends_the_branch_back() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn red_three_times_it_stops_and_the_user_is_told() {
     local(async {
         let project = project().await;
@@ -363,6 +390,7 @@ async fn without_a_check_command_it_is_refused() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_command_that_cannot_start_or_passes_its_limit_is_told_to_the_user_not_the_agent() {
     local(async {
         let mut project = project().await;
@@ -385,6 +413,7 @@ async fn a_command_that_cannot_start_or_passes_its_limit_is_told_to_the_user_not
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_message_sent_during_the_check_reaches_the_agent_and_the_check_runs_again() {
     local(async {
         let project = project().await;
@@ -407,6 +436,7 @@ async fn a_message_sent_during_the_check_reaches_the_agent_and_the_check_runs_ag
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn leaving_the_queue_keeps_the_branch_and_lets_the_next_one_start() {
     local(async {
         let project = project().await;
@@ -445,6 +475,7 @@ async fn leaving_the_queue_keeps_the_branch_and_lets_the_next_one_start() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_queued_session_is_not_merged_thrown_away_or_asked_for_a_pull_request_meanwhile() {
     local(async {
         let project = project().await;
@@ -465,6 +496,7 @@ async fn a_queued_session_is_not_merged_thrown_away_or_asked_for_a_pull_request_
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_session_switched_off_during_its_check_frees_the_queue() {
     local(async {
         let project = project().await;
@@ -566,6 +598,7 @@ async fn an_untrusted_session_or_a_forks_branch_never_runs_its_code() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn stopped_during_a_check_it_goes_on_with_it_at_the_next_start() {
     local(async {
         let mut project = project().await;
@@ -638,6 +671,7 @@ async fn a_landing_cut_by_a_stop_is_finished_at_the_next_start() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_landing_cut_before_the_base_moved_is_checked_and_landed() {
     local(async {
         let mut project = project().await;
@@ -670,6 +704,7 @@ async fn cut_while_working_it_says_it_stopped_and_stays_out_of_main() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn compacted_while_it_waits_it_still_gets_its_turn() {
     local(async {
         let project = project().await;
@@ -721,6 +756,7 @@ fn committing_check(project: &Project, file: &str, how: &str) -> String {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_check_that_rewrites_the_commit_is_given_up_and_the_queue_goes_on() {
     local(async {
         let mut project = project().await;
@@ -746,6 +782,7 @@ async fn a_check_that_rewrites_the_commit_is_given_up_and_the_queue_goes_on() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_check_that_adds_a_commit_does_not_wake_its_session_for_ever() {
     local(async {
         let mut project = project().await;
@@ -770,6 +807,7 @@ async fn a_check_that_adds_a_commit_does_not_wake_its_session_for_ever() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn a_base_that_moves_during_every_check_is_checked_again_not_given_up() {
     local(async {
         let mut project = project().await;
@@ -807,6 +845,7 @@ async fn joining_and_leaving_are_saved_at_once() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn cleaning_branches_leaves_a_queued_one_alone() {
     local(async {
         let project = project().await;
@@ -844,6 +883,7 @@ async fn a_check_command_removed_is_told_to_the_sessions_at_once() {
 
 /// A server killed alone leaves its rebase under way; Try again puts it back and queues the branch.
 #[tokio::test]
+#[cfg_attr(windows, ignore = "its check is an sh script")]
 async fn try_again_puts_back_the_rebase_a_killed_server_left() {
     local(async {
         let project = project().await;

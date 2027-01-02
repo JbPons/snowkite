@@ -28,6 +28,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, spawn_local};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 
+use self::queued::Waiting;
 use self::stored::{KeptDeleted, Saved, parse_stored};
 use crate::base::secrets::secrets_match;
 use crate::base::stored_file::{read_stored_json, write_whole};
@@ -36,6 +37,7 @@ use crate::i18n::st;
 use crate::scripts::run::{ScriptOwner, ScriptRefused, ScriptRequest, ScriptResult};
 
 pub mod keys;
+mod queued;
 pub mod seats;
 mod stored;
 pub mod wakes;
@@ -214,6 +216,12 @@ struct Call {
     tune: RunTune,
     choices: Vec<LaunchChoice>,
     seat: Rc<Notify>,
+    delivery: Option<String>,
+    order: u64,
+    /// its file is on disk
+    kept: bool,
+    /// its file could not be deleted, which the log said
+    stuck: bool,
 }
 
 struct Delivery {
@@ -242,6 +250,12 @@ struct State {
     scripts: Vec<(Run, watch::Sender<bool>)>,
     /// the webhook calls waiting their turn, by trigger, oldest first
     queues: Vec<(String, VecDeque<Call>)>,
+    /// the order of the latest call that waited
+    order: u64,
+    /// from load() to open_queues(), nothing leaves a queue
+    held: bool,
+    /// runs whose call was dropped and whose file could not be deleted then
+    stale: Vec<String>,
     checked_at: f64,
     clock_saved_at: f64,
 }
@@ -257,6 +271,20 @@ impl State {
 
     fn queue(&mut self, id: &str) -> Option<&mut VecDeque<Call>> {
         self.queues.iter_mut().find(|(each, _)| each == id).map(|(_, queue)| queue)
+    }
+
+    fn enqueue(&mut self, id: &str, call: Call) {
+        match self.queue(id) {
+            Some(queue) => queue.push_back(call),
+            None => self.queues.push((id.to_owned(), VecDeque::from([call]))),
+        }
+    }
+
+    fn remember(&mut self, delivery: Delivery) {
+        self.deliveries.push_back(delivery);
+        if self.deliveries.len() > KEPT_DELIVERIES {
+            self.deliveries.pop_front();
+        }
     }
 
     /// Runs `run`'s trigger had before it, newest first.
@@ -292,12 +320,13 @@ impl State {
 /// The triggers, kept in OFFICE_DIR/triggers.json (0600, written atomically), fired by the clock (cron, checked every
 /// 20 s, once per minute that matches), by a webhook, by the page or by an agent. A firing starts an ordinary session
 /// through `TriggerHost::start`. A webhook trigger runs up to its `atOnce` sessions at once (3 when it says none), one per
-/// call; a trigger whose runs go on in the same session has one at a time; the calls beyond wait in a queue, kept in memory, and start as runs end or the number is raised (starting, at
-/// work, or waiting for a permission counts as working); a lower number stops nobody. A cron trigger runs one at a time:
+/// call; a trigger whose runs go on in the same session has one at a time; the calls beyond wait in a queue, and start as runs end or the number is raised (starting, at
+/// work, or waiting for a permission counts as working); a lower number stops nobody. Each waiting call has its file
+/// (queued.rs) until it leaves: it is back in its queue after a stop, and leaves once open_queues() says so. A cron trigger runs one at a time:
 /// a clock or agent firing while a run of it works is skipped, the next minute will come; the user's own (`manual`)
 /// always starts, beside the run still at work, which then holds the clock until both are done. A pipeline's run works
 /// while somebody in the pipeline run it launched does, and that run is ended past the trigger's caps. A minute missed
-/// while the server was stopped is not caught up, nor is a call still queued when it stopped.
+/// while the server was stopped is not caught up.
 ///
 /// A trigger with a script runs it first: the run is answered at once, as 'script', and counts as at work. A condition
 /// then starts the session or pipeline on 0, skips the run on NOTHING_TO_DO and fails it otherwise; a script run alone
@@ -324,6 +353,77 @@ impl Triggers {
         state.checked_at = stored.checked_at;
         state.history = stored.history;
         state.deleted = stored.deleted;
+        state.held = true;
+        drop(state);
+        self.restore_queues(&stored.over);
+    }
+
+    /// Puts the calls kept on disk back in their queues, but those `over` (triggers.json saw them leave or be dropped) and
+    /// those of a trigger that is gone, whose files go.
+    fn restore_queues(&self, over: &HashSet<String>) {
+        for waiting in queued::read(&self.folder(), |message| self.host.log(message)) {
+            let Waiting { order, mut run, payload, tune, choices, delivery, .. } = waiting;
+            self.state.borrow_mut().order = order;
+            if over.contains(&run.id) || self.get(&run.trigger_id).is_none() {
+                self.discard(run.id);
+                continue;
+            }
+            (run.outcome, run.places, run.error) = (TriggerRunOutcome::Queued, None, None);
+            let (trigger_id, at) = (run.trigger_id.clone(), run.at);
+            let mut state = self.state.borrow_mut();
+            let run = match state.runs.iter().find(|each| each.borrow().id == run.id).cloned() {
+                Some(listed) => {
+                    *listed.borrow_mut() = run;
+                    listed
+                }
+                None => {
+                    // never written among the runs, or past those kept: back by its date
+                    let place = state.runs.iter().position(|each| each.borrow().at <= at).unwrap_or(state.runs.len());
+                    let run = Rc::new(RefCell::new(run));
+                    state.runs.insert(place, run.clone());
+                    run
+                }
+            };
+            if let Some(name) = delivery.clone() {
+                state.remember(Delivery { trigger_id: trigger_id.clone(), name, at: at.0, run: run.clone() });
+            }
+            state.enqueue(&trigger_id, Call { run, payload, tune, choices, seat: Rc::default(), delivery, order, kept: true, stuck: false });
+        }
+    }
+
+    /// Lets the calls read back leave: once the sessions a stop cut are at work again, and count.
+    pub fn open_queues(self: &Rc<Self>) {
+        self.state.borrow_mut().held = false;
+        self.drain();
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.file.with_file_name(queued::FOLDER)
+    }
+
+    /// Writes a waiting call's file, before its sender is answered. One that cannot be written waits all the same.
+    fn keep(&self, call: &mut Call) {
+        call.order = {
+            let mut state = self.state.borrow_mut();
+            state.order += 1;
+            state.order
+        };
+        let run = call.run.borrow().clone();
+        let id = run.id.clone();
+        let (payload, tune, choices, delivery) = (call.payload.clone(), call.tune.clone(), call.choices.clone(), call.delivery.clone());
+        let waiting = Waiting { version: queued::VERSION, order: call.order, run, payload, tune, choices, delivery };
+        match queued::write(&self.folder(), &waiting) {
+            Ok(()) => call.kept = true,
+            Err(error) => self.host.log(&format!("cannot save the waiting call {id}, which a stop would lose: {error}")),
+        }
+    }
+
+    /// Deletes the file of a call that will not leave. One that cannot go now is tried again by drain().
+    fn discard(&self, run_id: String) {
+        if let Err(error) = queued::delete(&self.folder(), &run_id) {
+            self.host.log(&format!("cannot delete the waiting call {run_id}: {error}"));
+            self.state.borrow_mut().stale.push(run_id);
+        }
     }
 
     /// Starts the clock and the look at the queues.
@@ -477,6 +577,7 @@ impl Triggers {
     /// Deletes a trigger, kept among the deleted ones (restorable) along with its history; the oldest of them go for good.
     pub fn remove(&self, id: &str, by: TriggerAuthor) -> io::Result<bool> {
         let now = Num(self.host.now());
+        let dropped;
         {
             let mut state = self.state.borrow_mut();
             let Some(at) = state.triggers.iter().position(|trigger| trigger.id == id) else { return Ok(false) };
@@ -496,6 +597,7 @@ impl Triggers {
                 trigger.input.may_start.retain(|each| each != id);
             }
             state.runs.retain(|run| run.borrow().trigger_id != id);
+            dropped = state.queue(id).into_iter().flat_map(|queue| queue.iter()).filter(|call| call.kept).map(|call| call.run.borrow().id.clone()).collect::<Vec<_>>();
             state.queues.retain(|(each, _)| each != id);
             for (run, stopper) in &state.scripts {
                 if run.borrow().trigger_id == id {
@@ -503,12 +605,16 @@ impl Triggers {
                 }
             }
         }
+        for run_id in dropped {
+            self.discard(run_id);
+        }
         self.store(true)?;
         Ok(true)
     }
 
     /// Stops a run's script, or takes a waiting call out of its queue.
     pub fn cancel(&self, run_id: &str) -> io::Result<bool> {
+        let mut dropped = None;
         let cancelled = {
             let mut state = self.state.borrow_mut();
             let at_work = state.scripts.iter().find(|(run, _)| run.borrow().id == run_id).map(|(run, _)| run.clone());
@@ -521,11 +627,17 @@ impl Triggers {
                 }
                 None => state.queues.iter_mut().find_map(|(_, queue)| {
                     let at = queue.iter().position(|call| call.run.borrow().id == run_id)?;
-                    queue.remove(at).map(|call| call.run)
+                    queue.remove(at).map(|call| {
+                        dropped = call.kept.then(|| run_id.to_owned());
+                        call.run
+                    })
                 }),
             };
             run.inspect(|run| run.borrow_mut().outcome = TriggerRunOutcome::Cancelled).is_some()
         };
+        if let Some(run_id) = dropped {
+            self.discard(run_id);
+        }
         if cancelled {
             self.store(true)?;
         }
@@ -608,7 +720,7 @@ impl Triggers {
     /// nothing. All that it decides is done by the call itself: the run goes on whether or not the answer is waited for.
     pub fn fire(self: &Rc<Self>, id: &str, source: TriggerRunSource, payload: Option<String>, tune: RunTune, choices: Vec<LaunchChoice>) -> LocalBoxFuture<'static, TriggerRun> {
         let run = Rc::new(RefCell::new(self.new_run(id, source)));
-        self.admit(id, Call { run, payload, tune, choices, seat: Rc::default() })
+        self.admit(id, Call { run, payload, tune, choices, seat: Rc::default(), delivery: None, order: 0, kept: false, stuck: false })
     }
 
     pub fn deliver(self: &Rc<Self>, id: &str, payload: String, choices: Vec<LaunchChoice>, delivery: Option<String>) -> LocalBoxFuture<'static, TriggerRun> {
@@ -617,16 +729,13 @@ impl Triggers {
             return ready(run).boxed_local();
         }
         let run = Rc::new(RefCell::new(self.new_run(id, TriggerRunSource::Webhook)));
-        if let Some(name) = delivery {
+        if let Some(name) = delivery.clone() {
             let at = self.host.now();
-            let mut state = self.state.borrow_mut();
-            state.deliveries.push_back(Delivery { trigger_id: id.to_owned(), name, at, run: run.clone() });
-            if state.deliveries.len() > KEPT_DELIVERIES {
-                state.deliveries.pop_front();
-            }
+            self.state.borrow_mut().remember(Delivery { trigger_id: id.to_owned(), name, at, run: run.clone() });
         }
         let seat = Rc::new(Notify::new());
-        let mut started = self.admit(id, Call { run: run.clone(), payload: Some(payload), tune: no_tune(), choices, seat: seat.clone() });
+        let call = Call { run: run.clone(), payload: Some(payload), tune: no_tune(), choices, seat: seat.clone(), delivery, order: 0, kept: false, stuck: false };
+        let mut started = self.admit(id, call);
         async move {
             tokio::select! {
                 biased;
@@ -648,7 +757,7 @@ impl Triggers {
         Some(known.run.borrow().clone())
     }
 
-    fn admit(self: &Rc<Self>, id: &str, call: Call) -> LocalBoxFuture<'static, TriggerRun> {
+    fn admit(self: &Rc<Self>, id: &str, mut call: Call) -> LocalBoxFuture<'static, TriggerRun> {
         let run = call.run.clone();
         let source = run.borrow().source.clone();
         let ended = |outcome: TriggerRunOutcome, why: &str| {
@@ -689,15 +798,8 @@ impl Triggers {
             return skipped(st().triggers.queue_full);
         }
         run.borrow_mut().outcome = TriggerRunOutcome::Queued;
-        {
-            let mut state = self.state.borrow_mut();
-            if state.queue(id).is_none() {
-                state.queues.push((id.to_owned(), VecDeque::new()));
-            }
-            if let Some(queue) = state.queue(id) {
-                queue.push_back(call);
-            }
-        }
+        self.keep(&mut call);
+        self.state.borrow_mut().enqueue(id, call);
         ready(self.record(&run)).boxed_local()
     }
 
@@ -711,14 +813,31 @@ impl Triggers {
     /// Starts the waiting calls that now have room, oldest first; a paused trigger keeps its own waiting.
     pub fn drain(self: &Rc<Self>) {
         self.watch_ends();
-        if self.host.paused() {
+        let stale = std::mem::take(&mut self.state.borrow_mut().stale);
+        let folder = self.folder();
+        let stale = stale.into_iter().filter(|run_id| queued::delete(&folder, run_id).is_err()).collect();
+        self.state.borrow_mut().stale = stale;
+        if self.state.borrow().held || self.host.paused() {
             return;
         }
         let ids: Vec<String> = self.state.borrow().queues.iter().map(|(id, _)| id.clone()).collect();
         for id in ids {
             if let Some(trigger) = self.get(&id) {
                 while self.get(&id).is_some_and(|now| now.input.enabled) && self.state.borrow_mut().queue(&id).is_some_and(|queue| !queue.is_empty()) && self.room(&trigger) > 0 {
-                    let Some(next) = self.state.borrow_mut().queue(&id).and_then(VecDeque::pop_front) else { break };
+                    let Some(mut next) = self.state.borrow_mut().queue(&id).and_then(VecDeque::pop_front) else { break };
+                    // its file goes before it leaves: a stop from here on loses it, and never starts it twice
+                    let run_id = next.run.borrow().id.clone();
+                    if next.kept
+                        && let Err(error) = queued::delete(&folder, &run_id)
+                    {
+                        if !std::mem::replace(&mut next.stuck, true) {
+                            self.host.log(&format!("the waiting call {run_id} stays until its file can be deleted: {error}"));
+                        }
+                        if let Some(queue) = self.state.borrow_mut().queue(&id) {
+                            queue.push_front(next);
+                        }
+                        break;
+                    }
                     drop(self.launch(trigger.clone(), next));
                 }
             }

@@ -484,6 +484,8 @@ impl Area for Automation {
     }
 
     fn listening(&self) {
+        // the sessions a stop cut are at work again (theirs runs first): the calls kept may count them and leave
+        self.triggers.open_queues();
         // the webhooks' own port is open now
         self.triggers_changed();
     }

@@ -1,5 +1,7 @@
-//! OFFICE_DIR/triggers.json: what is saved, and how it is read back. A run that was still waiting when the server stopped
-//! is read as lost: the queue lived in memory, and a script ran under it.
+//! OFFICE_DIR/triggers.json: what is saved, and how it is read back. A run still waiting when the server stopped comes
+//! back when its call has a file (queued.rs), and is read as lost otherwise, as one whose script ran is.
+
+use std::collections::HashSet;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -27,6 +29,8 @@ pub(super) struct KeptDeleted {
 pub(super) struct Stored {
     pub triggers: Vec<Trigger>,
     pub runs: Vec<TriggerRun>,
+    /// the runs the file says no longer wait (all of them, as written): a file of such a call is a leftover
+    pub over: HashSet<String>,
     pub checked_at: f64,
     /// the versions each trigger had before a change made outside the page, newest first
     pub history: Record<Vec<TriggerVersion>>,
@@ -97,7 +101,7 @@ fn parse_run(entry: &Value) -> Option<TriggerRun> {
     let outcome = RUN_OUTCOMES.into_iter().find(|known| entry["outcome"] == known.as_str())?;
     let session_id = string(&entry["sessionId"]);
     let id = string(&entry["id"]);
-    // a call still waiting or running when the server stopped is lost
+    // a call still waiting or running when the server stopped is lost, unless its file is there
     let lost = matches!(outcome, TriggerRunOutcome::Queued | TriggerRunOutcome::Seat | TriggerRunOutcome::Script);
     let error = match outcome {
         TriggerRunOutcome::Script => st().triggers.script_stopped.to_owned(),
@@ -126,7 +130,9 @@ pub(super) fn parse_stored(raw: &Value) -> Stored {
     let deleted = parse_deleted(&raw["deleted"], &triggers);
     let history = parse_history(&raw["history"], |id| triggers.iter().chain(deleted.iter().map(|entry| &entry.trigger)).any(|trigger| trigger.id == id));
     let runs = as_array(&raw["runs"]).iter().filter_map(parse_run).take(KEPT_RUNS).collect();
-    Stored { checked_at: number(&raw["checkedAt"]), triggers, runs, history, deleted }
+    let waits = |run: &&Value| [TriggerRunOutcome::Queued, TriggerRunOutcome::Seat].iter().any(|outcome| run["outcome"] == outcome.as_str());
+    let over = as_array(&raw["runs"]).iter().filter(|run| !waits(run)).map(|run| string(&run["id"]).to_owned()).collect();
+    Stored { checked_at: number(&raw["checkedAt"]), triggers, runs, over, history, deleted }
 }
 
 /// The file's content.

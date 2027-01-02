@@ -223,7 +223,7 @@ fn starts_the_user_s_own_run_beside() {
 }
 
 /// The one letter each started run was called with.
-fn bodies(it: &Setup) -> String {
+pub(super) fn bodies(it: &Setup) -> String {
     let started = it.office.started.borrow();
     started.iter().filter_map(|(_, prompt, _)| prompt.split_once("\n</webhook").and_then(|(before, _)| before.chars().last())).collect()
 }
@@ -477,7 +477,7 @@ fn a_run_on_another_agent_goes_through_the_refusal() {
     });
 }
 
-/// holds a paused trigger's queue, and says a call queued before a stop was lost
+/// holds a paused trigger's queue, and keeps the call that waits across a stop
 #[test]
 fn holds_a_paused_trigger_s_queue() {
     run(async {
@@ -493,8 +493,7 @@ fn holds_a_paused_trigger_s_queue() {
         assert_eq!(it.started(), 3, "paused: the waiting call stays");
         let reloaded = on(it.file.clone(), it.office.now.get());
         reloaded.triggers.load();
-        let lost = reloaded.triggers.recent_runs().into_iter().find(|run| run.error.is_some()).expect("a lost call");
-        assert_eq!((lost.outcome, lost.error.as_deref()), (Failed, Some(st().triggers.lost_in_queue)));
+        assert_eq!(reloaded.triggers.recent_runs().iter().filter(|run| run.outcome == Queued).count(), 1);
     });
 }
 

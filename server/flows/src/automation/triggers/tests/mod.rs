@@ -1,5 +1,6 @@
 //! What the tests of the triggers share: the office they are given.
 
+mod queued;
 mod runs;
 mod saved;
 mod scripts;

@@ -198,6 +198,15 @@
        ]
       },
       "description": "Commands you already ran that prove it, exactly as you ran them, alone or chained with &&, without a pipe that hides their exit code (\"npm test\", a curl of the route, a dry run of the job). Snowkite shows how each really ended and what it wrote, and that it failed before when it did"
+     },
+     "unchecked": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+       "type": "string",
+       "maxLength": 200
+      },
+      "description": "What you could not check, and why, one line each; leave out when there is nothing"
      }
     },
     "required": [

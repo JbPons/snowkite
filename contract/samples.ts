@@ -247,10 +247,10 @@ const events = {
   shell: [{ k: 'shell', id: 'shell-1', command: 'ls' }],
   shell_done: [{ k: 'shell_done', id: 'shell-1', code: null, output: '', ms: 120, byUser: true }, { k: 'shell_done', id: 'shell-1', code: 0, output: 'app', ms: 12 }],
   files: [
-    { k: 'files', who: 'chef', caption: 'the report', files: [sentFile], generated: { by: 'codex', prompt: 'a cat', width: 512, height: 512, run: 'image-1' }, result: { title: 'The button', labels: ['Before'], checks: [{ command: 'npm test', label: 'Tests', status: 'passed', output: { lines: ['1 failed'], total: 40, read: true, image: 'abc.png', end: ['done'], tests: { passed: 2, failed: 1 } }, fixed: true }] } },
+    { k: 'files', who: 'chef', caption: 'the report', files: [sentFile], generated: { by: 'codex', prompt: 'a cat', width: 512, height: 512, run: 'image-1' }, result: { title: 'The button', labels: ['Before'], checks: [{ command: 'npm test', label: 'Tests', status: 'passed', output: { lines: ['1 failed'], total: 40, read: true, image: 'abc.png', end: ['done'], tests: { passed: 2, failed: 1 } }, fixed: true }], unchecked: ['Windows: no machine here'] } },
     { k: 'files', who: 'chef', files: [bareSentFile] },
     { k: 'files', who: 'chef', files: [], generated: { by: 'codex', prompt: 'a cat' } },
-    { k: 'files', who: 'chef', files: [], result: { title: 'The tests', labels: [], checks: [{ command: 'npm test', status: 'unseen' }, { command: 'npm test', status: 'failed', output: { lines: [], total: 0 } }] } },
+    { k: 'files', who: 'chef', files: [], result: { title: 'The tests', labels: [], checks: [{ command: 'npm test', status: 'unseen' }, { command: 'npm test', status: 'failed', output: { lines: [], total: 0 } }], unchecked: ['Windows: no machine here'] } },
   ],
   artifact: [
     { k: 'artifact', who: 'chef', title: 'Page', url: 'https://claude.ai/code/artifact/abc', stored: 'abc.html', bundle: 'abc' },
@@ -1114,7 +1114,7 @@ const server = {
           },
           feed: [{
             id: 1, at, kind: 'say', from: 'm2', text: 'Done.', members: ['m3'], files: [sentFile],
-            result: { title: 'The button', labels: ['Before'], checks: [{ command: 'npm test', label: 'Tests', status: 'passed', output: { lines: ['ok'], total: 1, read: true, image: 'abc.png', end: ['done'], tests: { passed: 3, failed: 0 } }, fixed: true }] },
+            result: { title: 'The button', labels: ['Before'], checks: [{ command: 'npm test', label: 'Tests', status: 'passed', output: { lines: ['ok'], total: 1, read: true, image: 'abc.png', end: ['done'], tests: { passed: 3, failed: 0 } }, fixed: true }], unchecked: ['Windows: no machine here'] },
             generated: { by: 'codex', prompt: 'a cat', width: 512, height: 512, run: 'image-1' }, page: { title: 'Page', url: 'https://claude.ai/code/artifact/abc', stored: 'abc.html', bundle: 'abc' },
             images: ['abc.png'], uploads: [{ id: upload, name: 'notes.txt', size: 12 }], cut: true,
           }],

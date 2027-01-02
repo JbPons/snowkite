@@ -779,9 +779,9 @@
        "hint": ""
       }
      ],
+     "tagColors": true,
      "autoTagFallback": "suggest",
      "sectionsByTag": true,
-     "tagColors": true,
      "sessionLayout": "windows",
      "tabsBySection": true,
      "quietTabs": 0,
@@ -1008,9 +1008,9 @@
        "hint": ""
       }
      ],
+     "tagColors": true,
      "autoTagFallback": "suggest",
      "sectionsByTag": true,
-     "tagColors": true,
      "sessionLayout": "windows",
      "tabsBySection": true,
      "quietTabs": 0,

@@ -142,8 +142,9 @@ export type CheckStatus = 'passed' | 'failed' | 'stale' | 'unseen';
 /** `status`: read from the session's own commands (server/result-card.ts), never from what the agent says */
 /** `label`: what it checks, in the agent's words; `output`: what it wrote; `fixed`: it failed earlier in the session, and passes now */
 export interface ResultCheck { command: string; label?: string; status: CheckStatus; output?: ToolOutput; fixed?: true }
-/** A result card (the show_result tool): `labels` name its files, in their order; none when only its checks show the work. */
-export interface ResultInfo { title: string; labels: string[]; checks: ResultCheck[] }
+/** A result card (the show_result tool): `labels` name its files, in their order; none when only its checks show the work.
+ *  `unchecked`: what the agent says it could not check, and why. */
+export interface ResultInfo { title: string; labels: string[]; checks: ResultCheck[]; unchecked?: string[] }
 
 export interface SentFile { title: string; stored: string | null; image: boolean; page?: true; video?: true; /** the page with the files it loads, served under /pages/ */ bundle?: string; size: number }
 

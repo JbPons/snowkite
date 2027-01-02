@@ -470,7 +470,7 @@ impl Session {
         }
         self.set().shown_result = Some(subject);
         let labels = request.items.into_iter().map(|item| item.label).collect();
-        let result = ResultInfo { title: request.title.clone(), labels, checks: checks.clone() };
+        let result = ResultInfo { title: request.title.clone(), labels, checks: checks.clone(), unchecked: request.unchecked };
         self.on_event(OfficeEvent::Files { who: "chef".to_owned(), caption: Some(request.title), files: sent, generated: None, result: Some(result) });
         Ok(checks)
     }

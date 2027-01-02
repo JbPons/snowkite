@@ -104,6 +104,8 @@ pub struct ResultInfo {
     pub title: String,
     pub labels: Vec<String>,
     pub checks: Vec<ResultCheck>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unchecked: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

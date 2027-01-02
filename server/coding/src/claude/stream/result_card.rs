@@ -15,6 +15,8 @@ use crate::files::guard::attachments::{SHOWN_EXTENSIONS, VIDEO_EXTENSIONS};
 
 pub const MAX_RESULT_ITEMS: usize = 8;
 pub const MAX_RESULT_CHECKS: usize = 5;
+const MAX_UNCHECKED: usize = 5;
+const MAX_UNCHECKED_LINE: i64 = 200;
 const MAX_TITLE: i64 = 80;
 const MAX_LABEL: i64 = 60;
 const COMMANDS_KEPT: usize = 200;
@@ -39,6 +41,8 @@ pub struct ResultRequest {
     pub title: String,
     pub items: Vec<ResultItem>,
     pub checks: Vec<AskedCheck>,
+    /// what could not be checked, and why
+    pub unchecked: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +67,11 @@ fn is_visual(file: &str) -> bool {
     let extension = Path::new(file).extension().map(|extension| extension.to_string_lossy().to_lowercase()).unwrap_or_default();
     let extension = extension.as_str();
     SHOWN_EXTENSIONS.contains(&extension) || VIDEO_EXTENSIONS.contains(&extension) || ["jpeg", "html", "htm"].contains(&extension)
+}
+
+/// The lines of what was not checked, as a card keeps them.
+fn unchecked(value: &Value) -> Vec<String> {
+    as_array(value).iter().map(|each| line(each, MAX_UNCHECKED_LINE)).filter(|each| !each.is_empty()).take(MAX_UNCHECKED).collect()
 }
 
 /// The card asked of show_result; why it is none.
@@ -96,7 +105,7 @@ pub fn read_result(args: &Value) -> Result<ResultRequest, ResultRefusal> {
     if items.is_empty() && checks.is_empty() {
         return Err(ResultRefusal::NoItems);
     }
-    Ok(ResultRequest { title, items, checks })
+    Ok(ResultRequest { title, items, checks, unchecked: unchecked(&args["unchecked"]) })
 }
 
 fn pattern(source: &str) -> Regex {
@@ -249,7 +258,7 @@ pub fn stored_result(value: &Value) -> Option<ResultInfo> {
             fixed: check["fixed"] == true,
         })
     });
-    Some(ResultInfo { title: title.to_owned(), labels: texts(&value["labels"]), checks: checks.collect() })
+    Some(ResultInfo { title: title.to_owned(), labels: texts(&value["labels"]), checks: checks.collect(), unchecked: unchecked(&value["unchecked"]) })
 }
 
 #[cfg(test)]

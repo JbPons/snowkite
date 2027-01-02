@@ -88,7 +88,12 @@ fn a_card_asked_keeps_short_names_and_each_check_once() {
     let asked = read(json!({ "title": " Export  button ", "items": [picture], "checks": ["npm test", { "command": "cd /a && npm test", "label": "Tests" }, ""] })).unwrap();
     assert_eq!(
         asked,
-        ResultRequest { title: "Export button".into(), items: vec![ResultItem { path: "/a/after.png".into(), label: "After export".into() }], checks: vec![check("npm test", "")] }
+        ResultRequest {
+            title: "Export button".into(),
+            items: vec![ResultItem { path: "/a/after.png".into(), label: "After export".into() }],
+            checks: vec![check("npm test", "")],
+            unchecked: Vec::new()
+        }
     );
     // checks alone, for work without a screen
     assert_eq!(read(json!({ "title": "API", "checks": ["npm test"] })).unwrap().checks, [check("npm test", "")]);
@@ -105,6 +110,22 @@ fn a_card_with_nothing_to_see_is_refused() {
 }
 
 #[test]
+fn a_card_says_what_could_not_be_checked() {
+    let long = "é".repeat(250);
+    let said = json!(["  Safari:\n no Mac here ", "", 3, long, "c", "d", "e", "f"]);
+    let asked = read(json!({ "title": "API", "checks": ["npm test"], "unchecked": said })).unwrap();
+    assert_eq!(asked.unchecked, ["Safari: no Mac here".to_owned(), "é".repeat(200), "c".to_owned(), "d".to_owned(), "e".to_owned()]);
+    // it is no proof of anything: a card needs something seen or run
+    assert_eq!(read(json!({ "title": "API", "unchecked": ["all of it"] })), Err(ResultRefusal::NoItems));
+    let card = ResultInfo { title: "API".into(), labels: Vec::new(), checks: Vec::new(), unchecked: asked.unchecked };
+    assert_eq!(stored_result(&serde_json::to_value(&card).unwrap()), Some(card));
+    // a card kept before it: read back without, and written without
+    let before = stored_result(&json!({ "title": "T", "labels": [], "checks": [] })).unwrap();
+    assert!(before.unchecked.is_empty() && serde_json::to_value(&before).unwrap().get("unchecked").is_none());
+    assert_eq!(stored_result(&json!({ "title": "T", "unchecked": [1, "a", ""] })).unwrap().unchecked, ["a"]);
+}
+
+#[test]
 fn a_card_kept_in_a_room_has_its_outputs_cut_and_is_read_back() {
     let lines: Vec<String> = (1..=30).map(|at| at.to_string()).collect();
     let mut long = output(&[]);
@@ -114,6 +135,7 @@ fn a_card_kept_in_a_room_has_its_outputs_cut_and_is_read_back() {
         title: "API".into(),
         labels: vec!["After".into()],
         checks: vec![ResultCheck { command: "npm test".into(), label: Some("Tests".into()), status: CheckStatus::Passed, output: Some(long), fixed: true }],
+        unchecked: vec!["Windows".into()],
     };
     let short = short_result(&card);
     let kept = short.checks[0].output.as_ref().unwrap();

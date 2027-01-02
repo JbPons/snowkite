@@ -94,6 +94,11 @@ pub struct Automation {
 }
 
 impl Automation {
+    /// How many scripts of triggers and pipelines run now.
+    pub fn scripts_running(&self) -> usize {
+        self.scripts.running()
+    }
+
     pub fn new(hub: &Rc<Hub>) -> Self {
         let host = Rc::new(Host { hub: hub.clone() });
         let config = hub.config();

@@ -1,4 +1,4 @@
-//! The computer while sessions work: kept awake, its lid closed too when the user allowed it, and the desktop app told
+//! The computer while sessions or scripts work: kept awake, its lid closed too when the user allowed it, and the desktop app told
 //! what it needs of the sessions. The old worktrees and the caches left are cleaned on the same kind of timer.
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -38,7 +38,7 @@ impl Power {
         Self { hub: hub.clone(), awake: RefCell::new(Awake::of_this_computer()), lid: OnceCell::new(), told: Cell::default(), asking: Cell::default(), timers: RefCell::default() }
     }
 
-    /// Keeps the computer awake while a session works, and tells the desktop app what it needs of the sessions.
+    /// Keeps the computer awake while a session or a script works, and tells the desktop app what it needs of the sessions.
     pub fn tell(&self) {
         let Some(app) = self.hub.app().filter(|app| app.ready() && !self.hub.stopping()) else { return };
         let working = app.sessions.manager.list().iter().filter(|session| matches!(session.state, SessionState::Work | SessionState::Starting)).count();
@@ -46,7 +46,7 @@ impl Power {
             let preferences = &self.hub.settings.borrow().preferences;
             (preferences.keep_awake, preferences.lid_awake)
         };
-        let awake = keep && working > 0;
+        let awake = stays_awake(keep, working, app.automation.scripts_running());
         if let Some(lid) = self.lid.get() {
             // the change goes on by itself
             drop(lid.keep(awake && lid_wanted));
@@ -122,6 +122,11 @@ impl Power {
     }
 }
 
+/// `keep` is the setting: off, nothing is held.
+fn stays_awake(keep: bool, working: usize, scripts: usize) -> bool {
+    keep && (working > 0 || scripts > 0)
+}
+
 impl Area for Power {
     async fn start(&self) -> io::Result<()> {
         let data = self.hub.config().data_dir.clone();
@@ -154,6 +159,22 @@ impl Area for Power {
         // the process that holds the lid's sleep gives it back as its input closes with this one
         if let Some(lid) = self.lid.get() {
             lid.keep(false).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stays_awake;
+
+    #[test]
+    fn a_session_or_a_script_holds_the_computer_awake_while_the_setting_is_on() {
+        assert!(stays_awake(true, 0, 1));
+        assert!(stays_awake(true, 1, 0));
+        assert!(stays_awake(true, 2, 3));
+        assert!(!stays_awake(true, 0, 0));
+        for (working, scripts) in [(0, 1), (1, 0), (1, 1), (0, 0)] {
+            assert!(!stays_awake(false, working, scripts));
         }
     }
 }

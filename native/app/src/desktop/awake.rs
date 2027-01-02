@@ -1,4 +1,4 @@
-//! The computer kept from sleeping while a session works (`host` of the server, `desktop/main.ts` of the Electron app):
+//! The computer kept from sleeping while a session or a script works (`host` of the server, `desktop/main.ts` of the Electron app):
 //! the system's own inhibitor, let go when dropped, or with the process.
 
 use std::any::Any;
@@ -30,7 +30,7 @@ impl Awake {
 /// A power assertion on macOS, `SetThreadExecutionState` on Windows, an inhibition over D-Bus on Linux. The display may
 /// still sleep.
 pub fn system() -> Option<Box<dyn Any>> {
-    match rune::KeepAwakeGuard::system("A session is working") {
+    match rune::KeepAwakeGuard::system("A session or a script is working") {
         Ok(held) => Some(Box::new(held)),
         Err(why) => {
             eprintln!("Snowkite cannot keep the computer awake: {why}");

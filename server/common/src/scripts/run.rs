@@ -108,6 +108,11 @@ impl Scripts {
         Self { shell, host, quitting: watch::Sender::new(false), running: watch::Sender::new(0) }
     }
 
+    /// How many scripts run now.
+    pub fn running(&self) -> usize {
+        *self.running.borrow()
+    }
+
     /// Stops every running script and resolves once they ended; none starts after it (Snowkite is quitting).
     pub async fn stop_all(&self) {
         self.quitting.send_replace(true);
@@ -628,6 +633,44 @@ mod tests {
             let never = scripts.run(set.request("true")).await.expect("not refused");
             assert_eq!(said(&never), (None, false, false));
             assert!(never.outcome.output.contains("/nowhere/sh"), "{}", never.outcome.output);
+        })
+        .await;
+    }
+
+    /// counts a script for as long as it runs, waited for or not
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn counts_a_script_for_as_long_as_it_runs() {
+        local(async {
+            let set = set_up();
+            let mut stopped = set.request("sleep 30");
+            stop_after(&mut stopped, 300);
+            let (ends, stops) = (set.scripts.run(set.request("sleep 0.3")), set.scripts.run(stopped));
+            let timed_out = set.scripts.run(set.timed("sleep 30", 0.005));
+            drop(set.scripts.run(set.request("sleep 0.3")));
+            assert_eq!(set.scripts.running(), 4);
+            let _ = tokio::join!(ends, stops, timed_out);
+            sleep(Duration::from_millis(100)).await;
+            assert_eq!(set.scripts.running(), 0);
+        })
+        .await;
+    }
+
+    /// counts nothing that did not start, and nothing once all were stopped
+    #[tokio::test]
+    async fn counts_nothing_that_did_not_start() {
+        local(async {
+            let set = set_up_with(&[]);
+            set.refused(set.inside("exit 0", &set.base.join("outside"))).await;
+            set.refused(set.with_keys("exit 0", &["TOKEN"])).await;
+            let (_sender, receiver) = watch::channel(true);
+            set.run(ScriptRequest { stop: Some(receiver), ..set.request("exit 0") }).await;
+            assert_eq!(set.scripts.running(), 0);
+            let wait = set.scripts.run(set.request(&set.node("wait", "setTimeout(() => {}, 30000)")));
+            assert_eq!(set.scripts.running(), 1);
+            set.scripts.stop_all().await;
+            assert_eq!(set.scripts.running(), 0);
+            drop(wait);
         })
         .await;
     }

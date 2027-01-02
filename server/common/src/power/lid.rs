@@ -1,4 +1,4 @@
-//! Keeps a Mac awake with its lid closed while a session works. Only root may turn that sleep off (pmset disablesleep),
+//! Keeps a Mac awake with its lid closed while a session or a script works. Only root may turn that sleep off (pmset disablesleep),
 //! so the user types their password once, in macOS's own dialog: it writes a sudo rule for these exact commands and
 //! nothing else, removed with the setting. A small process of its own holds it, and gives the sleep back whatever ends
 //! Snowkite.

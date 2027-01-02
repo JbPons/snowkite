@@ -16,7 +16,7 @@ fn worktree_note(Place { branch, base, root, main_root, setting_up }: Place<'_>)
 }
 
 pub static FR: ServerDictionary = ServerDictionary {
-    lid_password: "Snowkite veut garder ton Mac éveillé capot fermé, tant qu’une session travaille.",
+    lid_password: "Snowkite veut garder ton Mac éveillé capot fermé, tant qu’une session ou un script travaille.",
     prompt: Prompt {
         pending: |user| {
             format!(

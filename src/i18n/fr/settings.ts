@@ -298,7 +298,7 @@ export const settings = {
       notifyAsks: { title: 'Une session t’attend', hint: 'Une question, ou une autorisation à donner.' },
       notifyDone: { title: 'Une session a fini', hint: 'À la fin de son tour.' },
       notifyErrors: { title: 'Une session a planté', hint: 'Elle s’est arrêtée sur une erreur.' },
-      keepAwake: { title: 'Garder l’ordinateur éveillé', hint: 'Tant qu’une session travaille. L’écran peut s’éteindre.' },
+      keepAwake: { title: 'Garder l’ordinateur éveillé', hint: 'Tant qu’une session ou un script travaille. L’écran peut s’éteindre.' },
       lidAwake: { title: 'Même capot fermé', hint: 'Sauf sous 20 % de batterie. Ton mot de passe Mac est demandé une fois.' },
       confirmQuit: { title: 'Confirmer avant de quitter', hint: 'Si une session travaille encore.' },
       notch: { title: 'Agents toujours visibles', hint: 'Dans l’encoche du Mac, ou une pastille par-dessus les autres apps.' },

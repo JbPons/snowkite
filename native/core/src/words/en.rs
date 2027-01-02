@@ -2621,7 +2621,7 @@ pub static EN: Dictionary = Dictionary {
                 notify_asks: SettingsPrefsRowsNotifyAsks { title: "A session waits for you", hint: "A question, or a permission to give." },
                 notify_done: SettingsPrefsRowsNotifyDone { title: "A session is done", hint: "At the end of its turn." },
                 notify_errors: SettingsPrefsRowsNotifyErrors { title: "A session failed", hint: "It stopped on an error." },
-                keep_awake: SettingsPrefsRowsKeepAwake { title: "Keep the computer awake", hint: "While a session works. The screen may still turn off." },
+                keep_awake: SettingsPrefsRowsKeepAwake { title: "Keep the computer awake", hint: "While a session or a script works. The screen may still turn off." },
                 lid_awake: SettingsPrefsRowsLidAwake { title: "Even with the lid closed", hint: "Except under 20% of battery. Asks for your Mac password once." },
                 confirm_quit: SettingsPrefsRowsConfirmQuit { title: "Confirm before quitting", hint: "If a session is still working." },
                 notch: SettingsPrefsRowsNotch { title: "Agents always in sight", hint: "In the notch of the Mac, or a pill above the other apps." },

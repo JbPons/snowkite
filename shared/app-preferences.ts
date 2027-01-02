@@ -31,7 +31,7 @@ export interface AppPreferences {
   notifyAsks: boolean;
   notifyDone: boolean;
   notifyErrors: boolean;
-  /** the computer does not go to sleep on its own while a session works */
+  /** the computer does not go to sleep on its own while a session or a script works */
   keepAwake: boolean;
   /** nor with the lid closed: a Mac only, once the user typed their password (server/lid.ts) */
   lidAwake: boolean;

@@ -1,4 +1,4 @@
-//! Keeps the computer awake while a session works, when no desktop app does it (the server alone): macOS only, by its own
+//! Keeps the computer awake while a session or a script works, when no desktop app does it (the server alone): macOS only, by its own
 //! caffeinate, which ends with this process. The display may still sleep, and closing the lid still puts it to sleep
 //! (lid.rs otherwise).
 

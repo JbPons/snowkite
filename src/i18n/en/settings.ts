@@ -297,7 +297,7 @@ export const settings: Dictionary['settings'] = {
       notifyAsks: { title: 'A session waits for you', hint: 'A question, or a permission to give.' },
       notifyDone: { title: 'A session is done', hint: 'At the end of its turn.' },
       notifyErrors: { title: 'A session failed', hint: 'It stopped on an error.' },
-      keepAwake: { title: 'Keep the computer awake', hint: 'While a session works. The screen may still turn off.' },
+      keepAwake: { title: 'Keep the computer awake', hint: 'While a session or a script works. The screen may still turn off.' },
       lidAwake: { title: 'Even with the lid closed', hint: 'Except under 20% of battery. Asks for your Mac password once.' },
       confirmQuit: { title: 'Confirm before quitting', hint: 'If a session is still working.' },
       notch: { title: 'Agents always in sight', hint: 'In the notch of the Mac, or a pill above the other apps.' },

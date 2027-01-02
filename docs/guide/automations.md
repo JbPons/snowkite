@@ -76,9 +76,9 @@ A sender that tries again does not start a second run: a delivery with the same 
 curl -X POST --data '{"issue": "PROJ-123"}' http://127.0.0.1:4848/hooks/<trigger id>/<token>
 ```
 
-Each call starts its own session, up to 3 at once by default. **Runs at once**, on the trigger, sets it from 1 to 20. The next calls wait in a queue, in order, 20 at most. Calls beyond that are skipped. A queue lives in memory: calls still waiting when Snowkite stops are lost and marked as such. Lowering the number stops no run.
+Each call starts its own session, up to 3 at once by default. **Runs at once**, on the trigger, sets it from 1 to 20. The next calls wait in a queue, in order, 20 at most. Calls beyond that are skipped. Calls still waiting when Snowkite stops are kept on disk and start, in order, once it is open again. A call that had already left never starts twice. The wait for a condition [script](#scripts) is not kept: a call whose script was running, or had said go and waits for a place, is marked as lost. Lowering the number stops no run.
 
-A run also needs a free [place](sessions.md#the-limit-on-active-sessions) among the live sessions, and 2 places are always kept for the sessions you open. When the others are all taken, the run shows "waiting for a place", starts by itself when one frees, and the call gets its answer only then.
+A run also needs a free [place](sessions.md#the-limit-on-active-sessions) among the live sessions, and 2 places are always kept for the sessions you open. When the others are all taken, the run shows "waiting for a place", and starts by itself when one frees. The call is answered right away, and it too is kept if Snowkite stops while it waits (a pipeline's is kept by the pipeline). A scheduled run waiting for a place is not: its time comes again.
 
 ### From an online service
 

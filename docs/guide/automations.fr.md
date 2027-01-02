@@ -76,9 +76,9 @@ Un expéditeur qui réessaie ne lance pas un second run : un envoi avec le même
 curl -X POST --data '{"issue": "PROJ-123"}' http://127.0.0.1:4848/hooks/<id du déclencheur>/<token>
 ```
 
-Chaque appel lance sa propre session, 3 au plus en même temps par défaut. **Runs à la fois**, sur le déclencheur, règle ce nombre de 1 à 20. Les appels suivants attendent dans une file, dans l'ordre, 20 au plus. Au-delà, ils sont ignorés. La file vit en mémoire : les appels encore en attente quand Snowkite s'arrête sont perdus, et marqués comme tels. Baisser le nombre n'arrête aucun run.
+Chaque appel lance sa propre session, 3 au plus en même temps par défaut. **Runs à la fois**, sur le déclencheur, règle ce nombre de 1 à 20. Les appels suivants attendent dans une file, dans l'ordre, 20 au plus. Au-delà, ils sont ignorés. Les appels encore en attente quand Snowkite s'arrête sont gardés sur le disque et partent, dans l'ordre, à sa réouverture. Un appel déjà parti ne part jamais deux fois. L'attente liée à un [script](#scripts) de condition n'est pas gardée : un appel dont le script tournait, ou avait dit oui et attend une place, est marqué comme perdu. Baisser le nombre n'arrête aucun run.
 
-Un run a aussi besoin d'une [place](sessions.fr.md#la-limite-de-sessions-actives) libre parmi les sessions en vie, et 2 places sont toujours gardées pour les sessions que tu ouvres. Quand les autres sont toutes prises, le run affiche « en attente d'une place », démarre tout seul dès qu'une se libère, et l'appel n'a sa réponse qu'à ce moment-là.
+Un run a aussi besoin d'une [place](sessions.fr.md#la-limite-de-sessions-actives) libre parmi les sessions en vie, et 2 places sont toujours gardées pour les sessions que tu ouvres. Quand les autres sont toutes prises, le run affiche « en attente d'une place », et démarre tout seul dès qu'une se libère. L'appel a sa réponse tout de suite, et il est gardé lui aussi si Snowkite s'arrête pendant l'attente (celui d'un pipeline est gardé par le pipeline). Un run à heure fixe qui attend une place ne l'est pas : son heure reviendra.
 
 ### Depuis un service en ligne
 
